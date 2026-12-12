@@ -2,14 +2,13 @@
 // Mode Demo — melihat & mencoba UI TANPA login / tanpa Supabase.
 // Data transaksi & kategori memakai DATA CONTOH/DUMMY (demo-seed.json),
 // bukan data asli pengguna.
-// Perubahan kategori/transaksi hanya di memori (hilang saat refresh);
-// nilai "saldo awal" yang diedit manual disimpan di localStorage.
+// Semua perubahan (kategori, transaksi, saldo awal) hanya di memori tab ini:
+// tidak pernah dikirim ke database, dan kembali ke data contoh saat halaman di-refresh.
 // ============================================================
 import type { Category, CategoryInput, Transaction, TransactionInput } from '../types'
 import seed from '../data/demo-seed.json'
 
 const DEMO_KEY = 'keuanganku-demo'
-const OPEN_KEY = 'keuanganku-demo-openings'
 
 interface SeedCategory {
   id: string
@@ -84,14 +83,7 @@ function initialTransactions(): Transaction[] {
 }
 
 function initialOpenings(): Record<string, number> {
-  const base: Record<string, number> = { ...data.openings }
-  try {
-    const saved = localStorage.getItem(OPEN_KEY)
-    if (saved) Object.assign(base, JSON.parse(saved))
-  } catch {
-    /* ignore */
-  }
-  return base
+  return { ...data.openings }
 }
 
 // ---------- In-memory reactive store ----------
@@ -103,14 +95,6 @@ const listeners = new Set<Listener>()
 
 function emit(): void {
   listeners.forEach((l) => l())
-}
-
-function persistOpenings(): void {
-  try {
-    localStorage.setItem(OPEN_KEY, JSON.stringify(openings))
-  } catch {
-    /* ignore */
-  }
 }
 
 export function subscribeDemo(listener: Listener): () => void {
@@ -143,7 +127,6 @@ export function demoSetOpening(month: string, amount: number | null): void {
   if (amount == null) delete next[month]
   else next[month] = amount
   openings = next
-  persistOpenings()
   emit()
 }
 
@@ -178,11 +161,12 @@ export function demoDeleteCategory(id: string): void {
   emit()
 }
 
-export function demoAddTransaction(input: TransactionInput): void {
+export function demoAddTransaction(input: TransactionInput): string {
+  const id = uid()
   transactions = [
     ...transactions,
     {
-      id: uid(),
+      id,
       user_id: 'demo-user',
       category_id: input.category_id,
       type: input.type,
@@ -193,6 +177,7 @@ export function demoAddTransaction(input: TransactionInput): void {
     },
   ]
   emit()
+  return id
 }
 
 export function demoUpdateTransaction(

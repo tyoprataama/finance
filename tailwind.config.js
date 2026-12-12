@@ -5,53 +5,91 @@ export default {
   theme: {
     extend: {
       fontFamily: {
-        sans: ['Inter', 'system-ui', 'sans-serif'],
-        display: ['Fraunces', 'Georgia', 'Cambria', 'serif'],
+        sans: [
+          '-apple-system',
+          'BlinkMacSystemFont',
+          '"Segoe UI"',
+          'Roboto',
+          '"Helvetica Neue"',
+          'Arial',
+          'sans-serif',
+        ],
       },
       colors: {
-        // Primary accent (blue) — accents, headings, links
-        tulus: {
-          50: '#eef3fb', 100: '#d6e3f4', 200: '#aec6e8', 300: '#7ea4d6',
-          400: '#5181c0', 500: '#3263a6', 600: '#214e8a', 700: '#1a3d6e',
-          800: '#142f54', 900: '#102342', 950: '#0a1830',
+        background: 'hsl(var(--background))',
+        foreground: 'hsl(var(--foreground))',
+        card: {
+          DEFAULT: 'hsl(var(--card))',
+          foreground: 'hsl(var(--card-foreground))',
         },
-        // Text
-        ink: { DEFAULT: '#0c111b', soft: '#1b2433', muted: '#5b6675' },
-        // Positive green (leaf)
-        leaf: {
-          50: '#edfaf3', 100: '#d1f2e0', 400: '#34b27b', 500: '#1aa46a',
-          600: '#138a58', 700: '#0f6f47',
+        popover: {
+          DEFAULT: 'hsl(var(--popover))',
+          foreground: 'hsl(var(--popover-foreground))',
         },
-        // Optional secondary theme (green)
-        brand: {
-          50: '#f0fdf4', 100: '#dcfce7', 200: '#bbf7d0', 300: '#86efac',
-          400: '#4ade80', 500: '#22c55e', 600: '#16a34a', 700: '#15803d',
-          800: '#166534', 900: '#14532d',
+        primary: {
+          DEFAULT: 'hsl(var(--primary))',
+          foreground: 'hsl(var(--primary-foreground))',
         },
-        // Theme-aware semantic tokens (switch via CSS variables)
-        canvas: 'var(--bg)',
-        surface: 'var(--surface)',
-        elevated: 'var(--elevated)',
-        hairline: 'var(--hairline)',
-        glass: 'var(--glass)',
-        glassline: 'var(--glass-border)',
-        fg: { DEFAULT: 'var(--fg)', muted: 'var(--fg-muted)' },
+        secondary: {
+          DEFAULT: 'hsl(var(--secondary))',
+          foreground: 'hsl(var(--secondary-foreground))',
+        },
+        muted: {
+          DEFAULT: 'hsl(var(--muted))',
+          foreground: 'hsl(var(--muted-foreground))',
+        },
         accent: {
-          DEFAULT: 'var(--accent)',
-          strong: 'var(--accent-strong)',
-          soft: 'var(--accent-soft)',
+          DEFAULT: 'hsl(var(--accent))',
+          foreground: 'hsl(var(--accent-foreground))',
         },
-        pos: 'rgb(var(--pos) / <alpha-value>)',
-        neg: 'rgb(var(--neg) / <alpha-value>)',
+        destructive: {
+          DEFAULT: 'hsl(var(--destructive))',
+          foreground: 'hsl(var(--destructive-foreground))',
+        },
+        border: 'hsl(var(--border))',
+        input: 'hsl(var(--input))',
+        ring: 'hsl(var(--ring))',
+        income: {
+          DEFAULT: 'hsl(var(--income))',
+          foreground: 'hsl(var(--income-foreground))',
+          muted: 'hsl(var(--income-muted))',
+        },
+        expense: {
+          DEFAULT: 'hsl(var(--expense))',
+          foreground: 'hsl(var(--expense-foreground))',
+          muted: 'hsl(var(--expense-muted))',
+        },
+        warning: {
+          DEFAULT: 'hsl(var(--warning))',
+          muted: 'hsl(var(--warning-muted))',
+        },
+        chart: {
+          1: 'hsl(var(--chart-1))',
+          2: 'hsl(var(--chart-2))',
+          3: 'hsl(var(--chart-3))',
+          4: 'hsl(var(--chart-4))',
+          5: 'hsl(var(--chart-5))',
+        },
+        sidebar: {
+          DEFAULT: 'hsl(var(--sidebar-background))',
+          foreground: 'hsl(var(--sidebar-foreground))',
+          primary: 'hsl(var(--sidebar-primary))',
+          'primary-foreground': 'hsl(var(--sidebar-primary-foreground))',
+          accent: 'hsl(var(--sidebar-accent))',
+          'accent-foreground': 'hsl(var(--sidebar-accent-foreground))',
+          border: 'hsl(var(--sidebar-border))',
+          ring: 'hsl(var(--sidebar-ring))',
+        },
       },
       maxWidth: {
         content: '72rem',
       },
-      boxShadow: {
-        card: '0 1px 2px rgba(0,0,0,.04), 0 10px 28px rgba(0,0,0,.06)',
-        glass: '0 8px 30px rgba(0,0,0,.12), 0 2px 8px rgba(0,0,0,.06)',
+      borderRadius: {
+        lg: 'var(--radius)',
+        md: 'calc(var(--radius) - 2px)',
+        sm: 'calc(var(--radius) - 4px)',
       },
     },
   },
-  plugins: [],
+  plugins: [require('tailwindcss-animate')],
 }

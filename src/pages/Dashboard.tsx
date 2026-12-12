@@ -1,109 +1,164 @@
-import { useMemo, useState } from 'react'
+import { useMemo, useState, type FormEvent } from 'react'
+import { ChevronLeft, Loader2, Plus, TrendingUp } from 'lucide-react'
 import {
   Bar,
   BarChart,
   CartesianGrid,
-  Cell,
-  Legend,
   Line,
   LineChart,
-  Pie,
-  PieChart,
-  ResponsiveContainer,
-  Tooltip,
   XAxis,
   YAxis,
 } from 'recharts'
-import { TrendingUp, ChevronLeft } from 'lucide-react'
-import { useTransactions } from '../hooks/useTransactions'
-import { useCategories } from '../hooks/useCategories'
-import { useOpeningBalances } from '../hooks/useOpeningBalances'
-import { balanceBefore } from '../utils/balance'
-import SummaryCards from '../components/SummaryCards'
-import { FadeIn } from '../components/FadeUp'
+import { toast } from 'sonner'
+import { useFinanceData } from '@/context/FinanceDataContext'
+import { balanceBefore } from '@/utils/balance'
 import {
+  fmtIn,
+  fmtNet,
+  fmtOut,
   formatCompactIDR,
+  formatDateShortID,
   formatIDR,
-  formatDateID,
+  formatNominalDraft,
   MONTHS_ID,
   MONTHS_SHORT_ID,
-} from '../utils/format'
-import type { Transaction } from '../types'
+  niceAxisStep,
+  parseNominalInput,
+  shiftDateISO,
+  todayISO,
+} from '@/utils/format'
+import type { Transaction, TxType } from '@/types'
+import SummaryCards from '@/components/SummaryCards'
+import TransactionForm from '@/components/TransactionForm'
+import { DashboardSkeleton } from '@/components/PageSkeletons'
+import { ErrorState } from '@/components/ErrorState'
+import { FadeIn, FadeTab } from '@/components/FadeUp'
+import { Button } from '@/components/ui/button'
+import {
+  Card,
+  CardContent,
+  CardHeader,
+  CardTitle,
+} from '@/components/ui/card'
+import { Badge } from '@/components/ui/badge'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
+import {
+  Select,
+  SelectContent,
+  SelectGroup,
+  SelectItem,
+  SelectLabel,
+  SelectTrigger,
+  SelectValue,
+} from '@/components/ui/select'
+import {
+  Table,
+  TableBody,
+  TableCell,
+  TableFooter,
+  TableHead,
+  TableHeader,
+  TableRow,
+} from '@/components/ui/table'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import {
+  ChartContainer,
+  ChartLegend,
+  ChartLegendContent,
+  ChartTooltip,
+  ChartTooltipContent,
+  type ChartConfig,
+} from '@/components/ui/chart'
 
 type RangeMode = 'month' | 'year' | 'all' | 'custom'
 type Granularity = 'day' | 'month' | 'year'
 type PieKind = 'expense' | 'income'
+type ViewMode = 'chart' | 'table'
 
-// ---- date helpers ----
+const ALL_CATEGORIES = '__all__'
+
 function iso(d: Date): string {
   const y = d.getFullYear()
   const m = String(d.getMonth() + 1).padStart(2, '0')
   const day = String(d.getDate()).padStart(2, '0')
   return `${y}-${m}-${day}`
 }
+
 function addDaysISO(base: string, days: number): string {
   const d = new Date(`${base}T00:00:00`)
   d.setDate(d.getDate() + days)
   return iso(d)
 }
+
 function keyFor(dateStr: string, g: Granularity): string {
   if (g === 'day') return dateStr
   const d = new Date(`${dateStr}T00:00:00`)
-  if (g === 'month')
+  if (g === 'month') {
     return `${d.getFullYear()}-${String(d.getMonth()).padStart(2, '0')}`
+  }
   return String(d.getFullYear())
 }
 
-// recharts style constants (avoid inline double-brace props)
-const chartMargin = { top: 8, right: 8, left: 0, bottom: 0 }
-const axisTick = { fill: 'var(--fg-muted)', fontSize: 11 }
-const gridStroke = 'var(--hairline)'
-const cursorFill = { fill: 'rgba(120,120,120,0.10)' }
-const barRadius: [number, number, number, number] = [6, 6, 0, 0]
-const tooltipStyle = {
-  borderRadius: 14,
-  border: '1px solid var(--hairline)',
-  background: 'var(--surface)',
-  color: 'var(--fg)',
-  fontSize: 12,
-  boxShadow: '0 8px 30px rgba(0,0,0,.18)',
-}
-const tooltipLabelStyle = { color: 'var(--fg)', fontWeight: 600 }
-const pieTooltipStyle = {
-  borderRadius: 14,
-  border: '1px solid var(--hairline)',
-  background: 'var(--surface)',
-  color: 'var(--fg)',
-  fontSize: 12,
-  padding: '8px 12px',
-  boxShadow: '0 8px 30px rgba(0,0,0,.18)',
-}
-const pieNameStyle = { fontWeight: 600 }
-const legendStyle = { fontSize: 12 }
-const activeDot = { r: 4 }
-// Theme-aware chart colors (soft green / soft red).
-const chartPos = 'rgb(var(--pos))'
-const chartNeg = 'rgb(var(--neg))'
-
-function swatchStyle(color: string) {
-  return { backgroundColor: color }
-}
+const barChartConfig = {
+  Pemasukan: {
+    label: 'Pemasukan',
+    color: 'hsl(var(--chart-1))',
+  },
+  Pengeluaran: {
+    label: 'Pengeluaran',
+    color: 'hsl(var(--chart-2))',
+  },
+} satisfies ChartConfig
 
 export default function Dashboard() {
-  const { transactions, loading } = useTransactions()
-  const { categories } = useCategories()
-  const { overrides } = useOpeningBalances()
+  const {
+    transactions,
+    categories,
+    overrides,
+    noteSuggestions,
+    loading,
+    error,
+    reloadAll,
+    addTransaction,
+    addTransactionWithId,
+    deleteTransaction,
+  } = useFinanceData()
 
-  const now = new Date()
+  const now = useMemo(() => new Date(), [])
   const [mode, setMode] = useState<RangeMode>('year')
   const [selYear, setSelYear] = useState(now.getFullYear())
   const [selMonth, setSelMonth] = useState(now.getMonth())
-  const [customStart, setCustomStart] = useState(() => addDaysISO(iso(now), -90))
+  const [customStart, setCustomStart] = useState(() =>
+    addDaysISO(iso(now), -90),
+  )
   const [customEnd, setCustomEnd] = useState(() => iso(now))
+  const [barView, setBarView] = useState<ViewMode>('chart')
   const [pieKind, setPieKind] = useState<PieKind>('expense')
   const [trendCatId, setTrendCatId] = useState<string>('')
   const [detailKind, setDetailKind] = useState<PieKind>('expense')
-  const [detailCatId, setDetailCatId] = useState<string>('')
+  const [detailCatId, setDetailCatId] = useState<string>(ALL_CATEGORIES)
+
+  // State Catat Cepat
+  const [quickType, setQuickType] = useState<TxType>('expense')
+  const [quickDateChoice, setQuickDateChoice] = useState<'today' | 'yesterday'>(
+    'today',
+  )
+  const [quickCatId, setQuickCatId] = useState<string>('')
+  const [quickAmtRaw, setQuickAmtRaw] = useState('')
+  const [quickNote, setQuickNote] = useState('')
+  const [quickErr, setQuickErr] = useState<string | null>(null)
+  const [quickSaving, setQuickSaving] = useState(false)
+
+  // Modal Tambah transaksi untuk keadaan kosong
+  const [addOpen, setAddOpen] = useState(false)
 
   const years = useMemo(() => {
     const set = new Set<number>([now.getFullYear()])
@@ -196,11 +251,6 @@ export default function Dashboard() {
     .filter((t) => t.type === 'expense')
     .reduce((s, t) => s + Number(t.amount), 0)
 
-  // Saldo awal periode ("sisa periode sebelumnya"). Nilai ini adalah saldo
-  // berjalan tepat sebelum tanggal mulai periode, memakai override manual bila
-  // ada. Sama seperti halaman Transaksi, saldo awal diperlakukan sebagai
-  // bagian dari pemasukan agar rumusnya konsisten:
-  //   Pemasukan (termasuk saldo awal) - Pengeluaran = Selisih / saldo akhir.
   const opening = useMemo(
     () => balanceBefore(transactions, overrides, startISO),
     [transactions, overrides, startISO],
@@ -215,41 +265,53 @@ export default function Dashboard() {
     return categories.find((c) => c.type === 'expense') ?? categories[0]
   }, [categories, trendCatId])
 
-  const { barData, trendData, trendTotal } = useMemo(() => {
+  const { barData, barAxis, trendData, trendAxis, trendTotal } = useMemo(() => {
     const incMap = new Map<string, number>()
     const expMap = new Map<string, number>()
     const catMap = new Map<string, number>()
     let tTotal = 0
     filtered.forEach((t) => {
       const k = keyFor(t.date, granularity)
-      if (t.type === 'income') incMap.set(k, (incMap.get(k) ?? 0) + t.amount)
-      else expMap.set(k, (expMap.get(k) ?? 0) + t.amount)
+      const amt = Number(t.amount)
+      if (t.type === 'income') incMap.set(k, (incMap.get(k) ?? 0) + amt)
+      else expMap.set(k, (expMap.get(k) ?? 0) + amt)
       if (trendCategory && t.category_id === trendCategory.id) {
-        catMap.set(k, (catMap.get(k) ?? 0) + t.amount)
-        tTotal += t.amount
+        catMap.set(k, (catMap.get(k) ?? 0) + amt)
+        tTotal += amt
       }
     })
+
+    const bars = buckets.map((b) => ({
+      label: b.label,
+      Pemasukan: incMap.get(b.key) ?? 0,
+      Pengeluaran: expMap.get(b.key) ?? 0,
+    }))
+    const maxBar = Math.max(
+      0,
+      ...bars.map((b) => Math.max(b.Pemasukan, b.Pengeluaran)),
+    )
+    const trends = buckets.map((b) => ({
+      label: b.label,
+      value: catMap.get(b.key) ?? 0,
+    }))
+    const maxTrend = Math.max(0, ...trends.map((d) => d.value))
+
     return {
-      barData: buckets.map((b) => ({
-        label: b.label,
-        Pemasukan: incMap.get(b.key) ?? 0,
-        Pengeluaran: expMap.get(b.key) ?? 0,
-      })),
-      trendData: buckets.map((b) => ({
-        label: b.label,
-        value: catMap.get(b.key) ?? 0,
-      })),
+      barData: bars,
+      barAxis: niceAxisStep(maxBar, 4),
+      trendData: trends,
+      trendAxis: niceAxisStep(maxTrend, 4),
       trendTotal: tTotal,
     }
   }, [filtered, buckets, granularity, trendCategory])
 
-  const pieData = useMemo(() => {
+  const rankData = useMemo(() => {
     const map = new Map<string, number>()
     filtered
       .filter((t) => t.type === pieKind)
       .forEach((t) => {
         const key = t.category_id ?? 'none'
-        map.set(key, (map.get(key) ?? 0) + t.amount)
+        map.set(key, (map.get(key) ?? 0) + Number(t.amount))
       })
     return [...map.entries()]
       .map(([catId, value]) => {
@@ -264,14 +326,8 @@ export default function Dashboard() {
       .sort((a, b) => b.value - a.value)
   }, [filtered, categories, pieKind])
 
-  const pieTotal = pieData.reduce((s, d) => s + d.value, 0)
-
-  function handlePieClick(d: any) {
-    const id = d?.catId ?? d?.payload?.catId
-    if (id && id !== 'none') setTrendCatId(id)
-    setDetailKind(pieKind)
-    setDetailCatId(id ?? '')
-  }
+  const rankTotal = rankData.reduce((s, d) => s + d.value, 0)
+  const rankMax = rankData[0]?.value || 1
 
   const detailByCat = useMemo(() => {
     const map = new Map<string, { count: number; total: number }>()
@@ -281,7 +337,7 @@ export default function Dashboard() {
         const k = t.category_id ?? 'none'
         const cur = map.get(k) ?? { count: 0, total: 0 }
         cur.count += 1
-        cur.total += t.amount
+        cur.total += Number(t.amount)
         map.set(k, cur)
       })
     return [...map.entries()]
@@ -301,7 +357,7 @@ export default function Dashboard() {
   const detailTotalAll = detailByCat.reduce((s, d) => s + d.total, 0)
 
   const detailTx = useMemo(() => {
-    if (!detailCatId) return []
+    if (detailCatId === ALL_CATEGORIES) return []
     return filtered
       .filter(
         (t) => t.type === detailKind && (t.category_id ?? 'none') === detailCatId,
@@ -310,513 +366,894 @@ export default function Dashboard() {
   }, [filtered, detailKind, detailCatId])
 
   const detailSelected = useMemo(() => {
-    if (!detailCatId) return null
+    if (detailCatId === ALL_CATEGORIES) return null
     return detailByCat.find((d) => d.catId === detailCatId) ?? null
   }, [detailByCat, detailCatId])
 
   const rangeLabel = useMemo(() => {
-    const fmt = (d: Date) =>
-      `${d.getDate()} ${MONTHS_SHORT_ID[d.getMonth()]} ${d.getFullYear()}`
     if (mode === 'month') return `${MONTHS_ID[selMonth]} ${selYear}`
     if (mode === 'year') return `Tahun ${selYear}`
     if (mode === 'all') return 'Semua waktu'
-    return `${fmt(startDate)} sampai ${fmt(endDate)}`
+    return `${formatDateShortID(iso(startDate))} – ${formatDateShortID(iso(endDate))}`
   }, [mode, selMonth, selYear, startDate, endDate])
 
-  const modeButton = (m: RangeMode) =>
-    `rounded-full px-3 py-1.5 text-sm font-medium transition ${
-      mode === m
-        ? 'bg-accent-strong text-white shadow-sm'
-        : 'text-fg-muted hover:bg-accent-soft hover:text-accent'
-    }`
+  const quickCats = useMemo(
+    () => categories.filter((c) => c.type === quickType).slice(0, 5),
+    [categories, quickType],
+  )
+  const resolvedQuickCatId = quickCats.some((c) => c.id === quickCatId)
+    ? quickCatId
+    : quickCats[0]?.id ?? ''
 
-  const selectClass =
-    'rounded-full border border-hairline bg-surface px-3 py-1.5 text-sm text-fg outline-none transition focus:border-accent-strong'
+  async function handleQuickSubmit(e: FormEvent) {
+    e.preventDefault()
+    setQuickErr(null)
+    const parsed = parseNominalInput(quickAmtRaw, false)
+    if (!parsed.valid) {
+      setQuickErr(parsed.error ?? 'Nominal tidak valid.')
+      return
+    }
+    const today = todayISO()
+    const dateVal =
+      quickDateChoice === 'today' ? today : shiftDateISO(today, -1)
+    setQuickSaving(true)
+    const { id: createdId, error: err } = await addTransactionWithId({
+      type: quickType,
+      amount: parsed.value,
+      category_id: resolvedQuickCatId || null,
+      note: quickNote.trim() || undefined,
+      date: dateVal,
+    })
+    setQuickSaving(false)
+    if (err) {
+      setQuickErr(err)
+      return
+    }
+    setQuickAmtRaw('')
+    setQuickNote('')
+    let undone = false
+    toast.success(`Tersimpan ${formatIDR(parsed.value)}.`, {
+      duration: 5000,
+      action: createdId
+        ? {
+            label: 'Urungkan',
+            onClick: () => {
+              if (undone) return
+              undone = true
+              void (async () => {
+                const delErr = await deleteTransaction(createdId)
+                if (delErr) toast.error(delErr)
+                else toast('Transaksi dibatalkan.')
+              })()
+            },
+          }
+        : undefined,
+    })
+  }
 
-  if (loading) {
+  const trendChartConfig = useMemo<ChartConfig>(
+    () => ({
+      value: {
+        label: trendCategory?.name ?? 'Kategori',
+        color:
+          trendCategory?.type === 'income'
+            ? 'hsl(var(--chart-1))'
+            : 'hsl(var(--chart-2))',
+      },
+    }),
+    [trendCategory],
+  )
+
+  if (loading) return <DashboardSkeleton />
+  if (error) return <ErrorState message={error} onRetry={() => void reloadAll()} />
+
+  if (transactions.length === 0) {
     return (
-      <div className="grid h-64 place-items-center text-fg-muted">
-        Memuat data…
+      <div className="space-y-4">
+        <div className="hidden items-center justify-between md:flex">
+          <h1 className="text-[22px] font-bold tracking-tight">Dashboard</h1>
+        </div>
+        <Card className="flex flex-col items-center justify-center gap-3 p-10 text-center">
+          <p className="text-base font-semibold">Belum ada transaksi</p>
+          <p className="max-w-sm text-sm text-muted-foreground">
+            Catat transaksi pertama Anda untuk melihat ringkasan saldo dan
+            grafik bulanan.
+          </p>
+          <Button onClick={() => setAddOpen(true)}>
+            <Plus className="h-4 w-4" />
+            Tambah transaksi
+          </Button>
+        </Card>
+        <Dialog open={addOpen} onOpenChange={setAddOpen}>
+          <DialogContent className="max-w-md">
+            <DialogHeader>
+              <DialogTitle>Tambah Transaksi</DialogTitle>
+              <DialogDescription>
+                Catat pemasukan atau pengeluaran pertama Anda.
+              </DialogDescription>
+            </DialogHeader>
+            <TransactionForm
+              categories={categories}
+              noteSuggestions={noteSuggestions}
+              onSubmit={addTransaction}
+              onDone={() => {
+                setAddOpen(false)
+                toast.success('Transaksi ditambahkan.')
+              }}
+            />
+          </DialogContent>
+        </Dialog>
       </div>
     )
   }
 
   return (
-    <div className="space-y-6">
-      <FadeIn>
-        <h1 className="font-display text-2xl font-semibold tracking-tight md:text-3xl">
+    <div className="space-y-4">
+      {/* Header + selector rentang waktu */}
+      <FadeIn className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
+        <h1 className="hidden text-[22px] font-bold tracking-tight md:block">
           Dashboard
         </h1>
-        <p className="mt-0.5 text-sm text-fg-muted">
-          Menampilkan data:{' '}
-          <span className="font-medium text-fg">{rangeLabel}</span>
-        </p>
+        <Tabs
+          value={mode}
+          onValueChange={(v) => setMode(v as RangeMode)}
+          className="w-full md:w-auto"
+        >
+          <TabsList className="grid w-full grid-cols-4 md:inline-flex md:w-auto">
+            <TabsTrigger value="month">Bulan</TabsTrigger>
+            <TabsTrigger value="year">Tahun</TabsTrigger>
+            <TabsTrigger value="all">Semua</TabsTrigger>
+            <TabsTrigger value="custom">Kustom</TabsTrigger>
+          </TabsList>
+        </Tabs>
       </FadeIn>
 
-      {/* Filter bar */}
-      <FadeIn className="rounded-2xl border border-hairline bg-surface p-3 shadow-card">
-        <div className="flex flex-col gap-3 lg:flex-row lg:items-center lg:justify-between">
-          <div className="flex flex-wrap gap-1 rounded-full border border-hairline bg-canvas p-1">
-            <button className={modeButton('month')} onClick={() => setMode('month')}>
-              Per Bulan
-            </button>
-            <button className={modeButton('year')} onClick={() => setMode('year')}>
-              Per Tahun
-            </button>
-            <button className={modeButton('all')} onClick={() => setMode('all')}>
-              Semua
-            </button>
-            <button className={modeButton('custom')} onClick={() => setMode('custom')}>
-              Kustom
-            </button>
-          </div>
-
-          <div className="flex flex-wrap items-center gap-2">
-            {mode === 'month' && (
-              <>
-                <select
-                  className={selectClass}
-                  value={selMonth}
-                  onChange={(e) => setSelMonth(Number(e.target.value))}
-                >
-                  {MONTHS_ID.map((m, i) => (
-                    <option key={m} value={i}>
-                      {m}
-                    </option>
-                  ))}
-                </select>
-                <select
-                  className={selectClass}
-                  value={selYear}
-                  onChange={(e) => setSelYear(Number(e.target.value))}
-                >
-                  {years.map((y) => (
-                    <option key={y} value={y}>
-                      {y}
-                    </option>
-                  ))}
-                </select>
-              </>
-            )}
-            {mode === 'year' && (
-              <select
-                className={selectClass}
-                value={selYear}
-                onChange={(e) => setSelYear(Number(e.target.value))}
+      {/* Kontrol detail periode bila perlu */}
+      {mode !== 'all' && (
+        <div className="flex flex-wrap items-center gap-2">
+          {mode === 'month' && (
+            <>
+              <Select
+                value={String(selMonth)}
+                onValueChange={(v) => setSelMonth(Number(v))}
               >
+                <SelectTrigger className="w-[140px] bg-card">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {MONTHS_ID.map((m, i) => (
+                    <SelectItem key={m} value={String(i)}>
+                      {m}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+              <Select
+                value={String(selYear)}
+                onValueChange={(v) => setSelYear(Number(v))}
+              >
+                <SelectTrigger className="w-[100px] bg-card">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {years.map((y) => (
+                    <SelectItem key={y} value={String(y)}>
+                      {y}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </>
+          )}
+          {mode === 'year' && (
+            <Select
+              value={String(selYear)}
+              onValueChange={(v) => setSelYear(Number(v))}
+            >
+              <SelectTrigger className="w-[110px] bg-card">
+                <SelectValue />
+              </SelectTrigger>
+              <SelectContent>
                 {years.map((y) => (
-                  <option key={y} value={y}>
+                  <SelectItem key={y} value={String(y)}>
                     {y}
-                  </option>
+                  </SelectItem>
                 ))}
-              </select>
-            )}
-            {mode === 'custom' && (
-              <div className="flex flex-wrap items-center gap-2">
-                <label className="text-sm text-fg-muted">Dari</label>
-                <input
-                  type="date"
-                  className={selectClass}
-                  value={customStart}
-                  max={customEnd}
-                  onChange={(e) => setCustomStart(e.target.value)}
-                />
-                <label className="text-sm text-fg-muted">s/d</label>
-                <input
-                  type="date"
-                  className={selectClass}
-                  value={customEnd}
-                  min={customStart}
-                  onChange={(e) => setCustomEnd(e.target.value)}
-                />
-              </div>
-            )}
-          </div>
+              </SelectContent>
+            </Select>
+          )}
+          {mode === 'custom' && (
+            <div className="flex flex-wrap items-center gap-2">
+              <Label className="text-xs text-muted-foreground" htmlFor="d-start">
+                Dari
+              </Label>
+              <Input
+                id="d-start"
+                type="date"
+                className="w-auto bg-card"
+                value={customStart}
+                max={customEnd}
+                onChange={(e) => setCustomStart(e.target.value)}
+              />
+              <Label className="text-xs text-muted-foreground" htmlFor="d-end">
+                s.d.
+              </Label>
+              <Input
+                id="d-end"
+                type="date"
+                className="w-auto bg-card"
+                value={customEnd}
+                min={customStart}
+                onChange={(e) => setCustomEnd(e.target.value)}
+              />
+            </div>
+          )}
+          <span className="ml-auto text-xs text-muted-foreground">
+            {rangeLabel}
+          </span>
         </div>
-      </FadeIn>
+      )}
 
-      {/* Summary */}
+      {/* KPI */}
       <SummaryCards
         income={incomeWithCarry}
         expense={totalExpense}
         balanceLabel="Selisih"
+        mobileHeaderLabel={rangeLabel}
         incomeNote={
           opening !== 0
-            ? `Termasuk saldo awal (sisa periode lalu) ${formatIDR(opening)} + pemasukan ${formatIDR(totalIncome)}`
+            ? `Termasuk saldo awal ${formatIDR(opening)} + pemasukan ${formatIDR(totalIncome)}`
             : undefined
         }
-        balanceNote={`Pemasukan − Pengeluaran = ${formatIDR(netBalance)}`}
+        balanceNote={
+          opening !== 0
+            ? `Pemasukan − Pengeluaran = ${formatIDR(netBalance)}`
+            : `${filtered.length} transaksi di ${rangeLabel}`
+        }
       />
 
-      {/* Charts row */}
+      {/* Catat cepat */}
+      <FadeIn>
+        <Card className="p-4">
+          <form onSubmit={handleQuickSubmit} noValidate className="space-y-3">
+            <div className="flex flex-wrap items-center justify-between gap-2">
+              <Tabs
+                value={quickType}
+                onValueChange={(v) => setQuickType(v as TxType)}
+              >
+                <TabsList>
+                  <TabsTrigger value="expense">− Keluar</TabsTrigger>
+                  <TabsTrigger value="income">+ Masuk</TabsTrigger>
+                </TabsList>
+              </Tabs>
+
+              <Tabs
+                value={quickDateChoice}
+                onValueChange={(v) =>
+                  setQuickDateChoice(v as 'today' | 'yesterday')
+                }
+              >
+                <TabsList>
+                  <TabsTrigger value="today">Hari ini</TabsTrigger>
+                  <TabsTrigger value="yesterday">Kemarin</TabsTrigger>
+                </TabsList>
+              </Tabs>
+            </div>
+
+            {quickCats.length > 0 && (
+              <div className="flex flex-wrap gap-1.5">
+                {quickCats.map((c) => {
+                  const active = resolvedQuickCatId === c.id
+                  return (
+                    <Button
+                      key={c.id}
+                      type="button"
+                      size="sm"
+                      variant={active ? 'secondary' : 'outline'}
+                      onClick={() => setQuickCatId(c.id)}
+                      className="h-9 rounded-full px-3 text-xs"
+                    >
+                      <span
+                        className="h-2 w-2 shrink-0 rounded-full"
+                        style={{ backgroundColor: c.color }}
+                      />
+                      {c.name}
+                    </Button>
+                  )
+                })}
+              </div>
+            )}
+
+            <div className="grid grid-cols-1 gap-2 sm:grid-cols-[180px_1fr_auto]">
+              <div className="relative">
+                <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs font-medium text-muted-foreground">
+                  Rp
+                </span>
+                <Input
+                  id="quick-amt"
+                  type="text"
+                  inputMode="decimal"
+                  autoComplete="off"
+                  placeholder="Nominal"
+                  value={quickAmtRaw}
+                  aria-invalid={Boolean(quickErr)}
+                  onChange={(e) => {
+                    setQuickAmtRaw(formatNominalDraft(e.target.value))
+                    if (quickErr) setQuickErr(null)
+                  }}
+                  className="pl-9 font-medium tabular-nums"
+                />
+              </div>
+              <Input
+                id="quick-note"
+                placeholder="Catatan singkat..."
+                value={quickNote}
+                onChange={(e) => setQuickNote(e.target.value)}
+              />
+              <Button type="submit" disabled={quickSaving}>
+                {quickSaving && <Loader2 className="h-4 w-4 animate-spin" />}
+                Simpan
+              </Button>
+            </div>
+
+            {quickErr && (
+              <p className="text-xs font-medium text-expense-foreground">
+                {quickErr}
+              </p>
+            )}
+          </form>
+        </Card>
+      </FadeIn>
+
+      {/* Grafik bar & peringkat kategori */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-5">
-        <FadeIn className="rounded-3xl border border-hairline bg-surface p-4 shadow-card lg:col-span-3">
-          <h2 className="mb-4 font-display text-base font-semibold">
-            Pemasukan vs Pengeluaran
-          </h2>
-          {barData.length === 0 ? (
-            <EmptyChart />
-          ) : (
-            <ResponsiveContainer width="100%" height={280}>
-              <BarChart data={barData} margin={chartMargin}>
-                <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
-                <XAxis dataKey="label" tick={axisTick} tickLine={false} axisLine={false} />
-                <YAxis
-                  tick={axisTick}
-                  tickLine={false}
-                  axisLine={false}
-                  width={56}
-                  tickFormatter={(v: number) => formatCompactIDR(v)}
-                />
-                <Tooltip
-                  contentStyle={tooltipStyle}
-                  labelStyle={tooltipLabelStyle}
-                  cursor={cursorFill}
-                  formatter={(v: number) => formatIDR(v)}
-                />
-                <Legend wrapperStyle={legendStyle} />
-                <Bar dataKey="Pemasukan" fill={chartPos} radius={barRadius} maxBarSize={38} />
-                <Bar dataKey="Pengeluaran" fill={chartNeg} radius={barRadius} maxBarSize={38} />
-              </BarChart>
-            </ResponsiveContainer>
-          )}
+        <FadeIn className="lg:col-span-3">
+          <Card className="flex h-full flex-col">
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0 pb-3">
+              <CardTitle className="text-base font-semibold">
+                Pemasukan vs Pengeluaran
+              </CardTitle>
+              <Tabs
+                value={barView}
+                onValueChange={(v) => setBarView(v as ViewMode)}
+              >
+                <TabsList>
+                  <TabsTrigger value="chart">Grafik</TabsTrigger>
+                  <TabsTrigger value="table">Tabel</TabsTrigger>
+                </TabsList>
+              </Tabs>
+            </CardHeader>
+            <CardContent className="flex-1">
+              <FadeTab key={barView}>
+                {barView === 'chart' ? (
+                  <ChartContainer
+                    config={barChartConfig}
+                    className="aspect-auto h-[260px] w-full"
+                  >
+                    <BarChart
+                      data={barData}
+                      margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
+                    >
+                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                      <XAxis
+                        dataKey="label"
+                        tickLine={false}
+                        axisLine={false}
+                      />
+                      <YAxis
+                        tickLine={false}
+                        axisLine={false}
+                        width={54}
+                        domain={[0, barAxis.top]}
+                        ticks={barAxis.ticks}
+                        tickFormatter={(v) => formatCompactIDR(Number(v))}
+                      />
+                      <ChartTooltip
+                        content={
+                          <ChartTooltipContent
+                            formatter={(val, name) => (
+                              <div className="flex w-full items-center justify-between gap-4">
+                                <span className="text-muted-foreground">
+                                  {String(name)}
+                                </span>
+                                <span className="font-semibold tabular-nums text-foreground">
+                                  {formatIDR(Number(val))}
+                                </span>
+                              </div>
+                            )}
+                          />
+                        }
+                      />
+                      <ChartLegend content={<ChartLegendContent />} />
+                      <Bar
+                        dataKey="Pemasukan"
+                        fill="var(--color-Pemasukan)"
+                        radius={[4, 4, 0, 0]}
+                        maxBarSize={34}
+                      />
+                      <Bar
+                        dataKey="Pengeluaran"
+                        fill="var(--color-Pengeluaran)"
+                        radius={[4, 4, 0, 0]}
+                        maxBarSize={34}
+                      />
+                    </BarChart>
+                  </ChartContainer>
+                ) : (
+                  <>
+                    <div className="hidden overflow-hidden rounded-lg border border-border sm:block">
+                      <Table>
+                        <TableHeader>
+                          <TableRow>
+                            <TableHead>Periode</TableHead>
+                            <TableHead className="text-right">Masuk</TableHead>
+                            <TableHead className="text-right">Keluar</TableHead>
+                            <TableHead className="text-right">
+                              Selisih
+                            </TableHead>
+                          </TableRow>
+                        </TableHeader>
+                        <TableBody>
+                          {barData.map((d) => {
+                            const diff = d.Pemasukan - d.Pengeluaran
+                            return (
+                              <TableRow key={d.label}>
+                                <TableCell className="font-medium">
+                                  {d.label}
+                                </TableCell>
+                                <TableCell className="text-right tabular-nums text-income-foreground">
+                                  {fmtIn(d.Pemasukan)}
+                                </TableCell>
+                                <TableCell className="text-right tabular-nums text-expense-foreground">
+                                  {fmtOut(d.Pengeluaran)}
+                                </TableCell>
+                                <TableCell
+                                  className={`text-right font-semibold tabular-nums ${
+                                    diff >= 0
+                                      ? 'text-income-foreground'
+                                      : 'text-expense-foreground'
+                                  }`}
+                                >
+                                  {fmtNet(diff)}
+                                </TableCell>
+                              </TableRow>
+                            )
+                          })}
+                        </TableBody>
+                      </Table>
+                    </div>
+                    <div className="space-y-2 sm:hidden">
+                      {barData.map((d) => {
+                        const diff = d.Pemasukan - d.Pengeluaran
+                        return (
+                          <div
+                            key={d.label}
+                            className="rounded-lg border border-border p-3"
+                          >
+                            <div className="flex items-center justify-between">
+                              <span className="text-sm font-semibold">
+                                {d.label}
+                              </span>
+                              <span
+                                className={`text-sm font-semibold tabular-nums ${
+                                  diff >= 0
+                                    ? 'text-income-foreground'
+                                    : 'text-expense-foreground'
+                                }`}
+                              >
+                                {fmtNet(diff)}
+                              </span>
+                            </div>
+                            <div className="mt-1 flex justify-between text-xs tabular-nums">
+                              <span className="text-income-foreground">
+                                {fmtIn(d.Pemasukan)}
+                              </span>
+                              <span className="text-expense-foreground">
+                                {fmtOut(d.Pengeluaran)}
+                              </span>
+                            </div>
+                          </div>
+                        )
+                      })}
+                    </div>
+                  </>
+                )}
+              </FadeTab>
+            </CardContent>
+          </Card>
         </FadeIn>
 
-        <FadeIn className="rounded-3xl border border-hairline bg-surface p-4 shadow-card lg:col-span-2">
-          <div className="mb-3 flex items-center justify-between">
-            <h2 className="font-display text-base font-semibold">Rincian Kategori</h2>
-            <div className="flex rounded-full border border-hairline bg-canvas p-0.5 text-xs">
-              <button
-                onClick={() => setPieKind('expense')}
-                className={`rounded-full px-2.5 py-1 font-medium transition ${
-                  pieKind === 'expense' ? 'bg-accent-strong text-white' : 'text-fg-muted'
-                }`}
+        <FadeIn className="lg:col-span-2">
+          <Card className="flex h-full flex-col">
+            <CardHeader className="flex-row items-center justify-between gap-2 space-y-0 pb-3">
+              <CardTitle className="text-base font-semibold">
+                Rincian Kategori
+              </CardTitle>
+              <Tabs
+                value={pieKind}
+                onValueChange={(v) => setPieKind(v as PieKind)}
               >
-                Keluar
-              </button>
-              <button
-                onClick={() => setPieKind('income')}
-                className={`rounded-full px-2.5 py-1 font-medium transition ${
-                  pieKind === 'income' ? 'bg-accent-strong text-white' : 'text-fg-muted'
-                }`}
-              >
-                Masuk
-              </button>
-            </div>
-          </div>
-          {pieData.length === 0 ? (
-            <EmptyChart />
-          ) : (
-            <>
-              <ResponsiveContainer width="100%" height={180}>
-                <PieChart>
-                  <Pie
-                    data={pieData}
-                    dataKey="value"
-                    nameKey="name"
-                    innerRadius={48}
-                    outerRadius={78}
-                    paddingAngle={2}
-                    onClick={handlePieClick}
-                    className="cursor-pointer focus:outline-none"
-                  >
-                    {pieData.map((d) => (
-                      <Cell key={d.name} fill={d.color} />
-                    ))}
-                  </Pie>
-                  <Tooltip content={<PieValueTooltip />} />
-                </PieChart>
-              </ResponsiveContainer>
-              <ul className="mt-3 space-y-2">
-                {pieData.slice(0, 6).map((d) => (
-                  <li key={d.name}>
-                    <button
-                      onClick={() => handlePieClick(d)}
-                      className="flex w-full items-center justify-between rounded-lg px-2 py-1 text-sm transition hover:bg-accent-soft"
-                    >
-                      <span className="flex min-w-0 items-center gap-2 text-fg">
-                        <span
-                          className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
-                          style={swatchStyle(d.color)}
-                        />
-                        <span className="truncate">{d.name}</span>
-                      </span>
-                      <span className="shrink-0 text-fg-muted">
-                        {pieTotal > 0 ? Math.round((d.value / pieTotal) * 100) : 0}%
-                      </span>
-                    </button>
-                  </li>
-                ))}
-              </ul>
-            </>
-          )}
+                <TabsList>
+                  <TabsTrigger value="expense">Keluar</TabsTrigger>
+                  <TabsTrigger value="income">Masuk</TabsTrigger>
+                </TabsList>
+              </Tabs>
+            </CardHeader>
+            <CardContent className="flex-1">
+              {rankData.length === 0 ? (
+                <p className="py-12 text-center text-sm text-muted-foreground">
+                  Belum ada data di periode ini.
+                </p>
+              ) : (
+                <div className="space-y-1.5">
+                  {rankData.slice(0, 8).map((r) => {
+                    const pct =
+                      rankTotal > 0 ? Math.round((r.value / rankTotal) * 100) : 0
+                    const wPct = Math.round((r.value / rankMax) * 100)
+                    const active = trendCategory?.id === r.catId
+                    return (
+                      <Button
+                        key={r.catId}
+                        type="button"
+                        variant={active ? 'secondary' : 'ghost'}
+                        onClick={() => {
+                          if (r.catId !== 'none') setTrendCatId(r.catId)
+                          setDetailKind(pieKind)
+                          setDetailCatId(r.catId)
+                        }}
+                        className="h-auto w-full flex-col items-stretch gap-1.5 px-2.5 py-2 text-left font-normal"
+                      >
+                        <div className="flex items-center justify-between gap-2 text-xs">
+                          <span className="flex min-w-0 items-center gap-2 font-medium text-foreground">
+                            <span
+                              className="h-2 w-2 shrink-0 rounded-full"
+                              style={{ backgroundColor: r.color }}
+                            />
+                            <span className="truncate">{r.name}</span>
+                          </span>
+                          <span
+                            className={`shrink-0 font-semibold tabular-nums ${
+                              pieKind === 'income'
+                                ? 'text-income-foreground'
+                                : 'text-expense-foreground'
+                            }`}
+                          >
+                            {pieKind === 'income'
+                              ? fmtIn(r.value)
+                              : fmtOut(r.value)}{' '}
+                            ({pct}%)
+                          </span>
+                        </div>
+                        <div className="h-1.5 w-full overflow-hidden rounded-full bg-muted">
+                          <div
+                            className="h-full rounded-full"
+                            style={{
+                              width: `${wPct}%`,
+                              backgroundColor:
+                                pieKind === 'income'
+                                  ? 'hsl(var(--income))'
+                                  : 'hsl(var(--expense))',
+                            }}
+                          />
+                        </div>
+                      </Button>
+                    )
+                  })}
+                </div>
+              )}
+            </CardContent>
+          </Card>
         </FadeIn>
       </div>
 
-      {/* Category trend line chart */}
-      <FadeIn className="rounded-3xl border border-hairline bg-surface p-4 shadow-card">
-        <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="flex items-center gap-2 font-display text-base font-semibold">
-              <TrendingUp size={16} className="text-accent" />
-              Tren Kategori
-            </h2>
-            {trendCategory && (
-              <div className="mt-1 flex flex-wrap items-center gap-2 text-xs text-fg-muted">
-                <span
-                  className={`rounded-full px-2 py-0.5 font-medium ${
-                    trendCategory.type === 'income'
-                      ? 'bg-pos/10 text-pos'
-                      : 'bg-neg/10 text-neg'
-                  }`}
-                >
-                  {trendCategory.type === 'income' ? 'Pemasukan' : 'Pengeluaran'}
-                </span>
-                <span>
-                  Total {trendCategory.name} pada periode ini:{' '}
-                  <span className="font-medium text-fg">{formatIDR(trendTotal)}</span>
-                </span>
-              </div>
-            )}
-          </div>
-          <select
-            className={selectClass}
-            value={trendCategory?.id ?? ''}
-            onChange={(e) => setTrendCatId(e.target.value)}
-          >
-            <optgroup label="Pengeluaran">
-              {categories
-                .filter((c) => c.type === 'expense')
-                .map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-            </optgroup>
-            <optgroup label="Pemasukan">
-              {categories
-                .filter((c) => c.type === 'income')
-                .map((c) => (
-                  <option key={c.id} value={c.id}>
-                    {c.name}
-                  </option>
-                ))}
-            </optgroup>
-          </select>
-        </div>
-        {trendData.length === 0 || !trendCategory ? (
-          <EmptyChart />
-        ) : (
-          <ResponsiveContainer width="100%" height={240}>
-            <LineChart data={trendData} margin={chartMargin}>
-              <CartesianGrid strokeDasharray="3 3" stroke={gridStroke} vertical={false} />
-              <XAxis dataKey="label" tick={axisTick} tickLine={false} axisLine={false} />
-              <YAxis
-                tick={axisTick}
-                tickLine={false}
-                axisLine={false}
-                width={56}
-                tickFormatter={(v: number) => formatCompactIDR(v)}
-              />
-              <Tooltip
-                contentStyle={tooltipStyle}
-                labelStyle={tooltipLabelStyle}
-                formatter={(v: number) => formatIDR(v)}
-              />
-              <Line
-                type="monotone"
-                dataKey="value"
-                name={trendCategory.name}
-                stroke={trendCategory.color}
-                strokeWidth={2.5}
-                dot={false}
-                activeDot={activeDot}
-              />
-            </LineChart>
-          </ResponsiveContainer>
-        )}
-      </FadeIn>
-
-      {/* Detail transaksi per kategori & periode */}
-      <FadeIn className="rounded-3xl border border-hairline bg-surface p-4 shadow-card">
-        <div className="mb-4 flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
-          <div>
-            <h2 className="font-display text-base font-semibold">
-              Detail {detailKind === 'expense' ? 'Pengeluaran' : 'Pemasukan'}
-            </h2>
-            <p className="text-xs text-fg-muted">{rangeLabel}</p>
-          </div>
-          <div className="flex flex-wrap items-center gap-2">
-            <div className="flex rounded-full border border-hairline bg-canvas p-0.5 text-xs">
-              <button
-                onClick={() => {
-                  setDetailKind('expense')
-                  setDetailCatId('')
-                }}
-                className={`rounded-full px-2.5 py-1 font-medium transition ${
-                  detailKind === 'expense' ? 'bg-accent-strong text-white' : 'text-fg-muted'
-                }`}
-              >
-                Keluar
-              </button>
-              <button
-                onClick={() => {
-                  setDetailKind('income')
-                  setDetailCatId('')
-                }}
-                className={`rounded-full px-2.5 py-1 font-medium transition ${
-                  detailKind === 'income' ? 'bg-accent-strong text-white' : 'text-fg-muted'
-                }`}
-              >
-                Masuk
-              </button>
-            </div>
-            <select
-              className={selectClass}
-              value={detailCatId}
-              onChange={(e) => setDetailCatId(e.target.value)}
-            >
-              <option value="">Semua kategori</option>
-              {detailByCat.map((d) => (
-                <option key={d.catId} value={d.catId}>
-                  {d.name}
-                </option>
-              ))}
-            </select>
-          </div>
-        </div>
-
-        {detailByCat.length === 0 ? (
-          <EmptyChart />
-        ) : detailCatId === '' ? (
-          <div className="overflow-x-auto rounded-2xl border border-hairline">
-            <table className="w-full min-w-[420px] text-left text-sm">
-              <thead className="bg-elevated text-xs uppercase tracking-wide text-fg-muted">
-                <tr>
-                  <th className="px-4 py-2.5 font-medium">Kategori</th>
-                  <th className="px-4 py-2.5 text-right font-medium">Transaksi</th>
-                  <th className="px-4 py-2.5 text-right font-medium">Total</th>
-                  <th className="px-4 py-2.5 text-right font-medium">%</th>
-                </tr>
-              </thead>
-              <tbody className="divide-y divide-hairline">
-                {detailByCat.map((d) => (
-                  <tr
-                    key={d.catId}
-                    onClick={() => setDetailCatId(d.catId)}
-                    className="cursor-pointer transition hover:bg-accent-soft"
+      {/* Tren kategori */}
+      {trendCategory && (
+        <FadeIn>
+          <Card>
+            <CardHeader className="flex-col gap-2 space-y-0 pb-3 sm:flex-row sm:items-center sm:justify-between">
+              <div className="space-y-1">
+                <CardTitle className="flex items-center gap-2 text-base font-semibold">
+                  <TrendingUp className="h-4 w-4 text-primary" />
+                  Tren Kategori
+                </CardTitle>
+                <div className="flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+                  <Badge
+                    variant="outline"
+                    className={
+                      trendCategory.type === 'income'
+                        ? 'border-transparent bg-income-muted text-income-foreground'
+                        : 'border-transparent bg-expense-muted text-expense-foreground'
+                    }
                   >
-                    <td className="px-4 py-2.5">
-                      <span className="flex items-center gap-2">
-                        <span
-                          className="inline-block h-2.5 w-2.5 shrink-0 rounded-full"
-                          style={swatchStyle(d.color)}
-                        />
-                        <span className="font-medium text-fg">{d.name}</span>
-                      </span>
-                    </td>
-                    <td className="px-4 py-2.5 text-right tabular-nums text-fg-muted">
-                      {d.count}
-                    </td>
-                    <td
-                      className={`px-4 py-2.5 text-right font-semibold tabular-nums ${
-                        detailKind === 'income' ? 'text-pos' : 'text-neg'
-                      }`}
-                    >
-                      {formatIDR(d.total)}
-                    </td>
-                    <td className="px-4 py-2.5 text-right tabular-nums text-fg-muted">
-                      {detailTotalAll > 0
-                        ? Math.round((d.total / detailTotalAll) * 100)
-                        : 0}
-                      %
-                    </td>
-                  </tr>
-                ))}
-              </tbody>
-              <tfoot>
-                <tr className="border-t border-hairline bg-elevated font-semibold">
-                  <td className="px-4 py-2.5 text-fg">Total</td>
-                  <td className="px-4 py-2.5" />
-                  <td className="px-4 py-2.5 text-right tabular-nums text-fg">
-                    {formatIDR(detailTotalAll)}
-                  </td>
-                  <td className="px-4 py-2.5" />
-                </tr>
-              </tfoot>
-            </table>
-          </div>
-        ) : (
-          <div className="space-y-3">
-            <div className="flex flex-wrap items-center justify-between gap-2">
-              <button
-                onClick={() => setDetailCatId('')}
-                className="flex items-center gap-1 text-xs font-medium text-accent transition hover:underline"
-              >
-                <ChevronLeft size={14} />
-                Semua kategori
-              </button>
-              {detailSelected && (
-                <span className="text-xs text-fg-muted">
-                  {detailSelected.name} · {detailSelected.count} transaksi · Total{' '}
-                  <span
-                    className={`font-semibold ${
-                      detailKind === 'income' ? 'text-pos' : 'text-neg'
-                    }`}
-                  >
-                    {formatIDR(detailSelected.total)}
+                    {trendCategory.type === 'income'
+                      ? 'Pemasukan'
+                      : 'Pengeluaran'}
+                  </Badge>
+                  <span>
+                    Total {trendCategory.name}:{' '}
+                    <b className="tabular-nums text-foreground">
+                      {formatIDR(trendTotal)}
+                    </b>
                   </span>
-                </span>
-              )}
+                </div>
+              </div>
+
+              <Select
+                value={trendCategory.id}
+                onValueChange={(v) => setTrendCatId(v)}
+              >
+                <SelectTrigger className="w-full sm:w-[210px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectGroup>
+                    <SelectLabel>Pengeluaran</SelectLabel>
+                    {categories
+                      .filter((c) => c.type === 'expense')
+                      .map((c) => (
+                        <SelectItem key={c.id} value={c.id}>
+                          {c.name}
+                        </SelectItem>
+                      ))}
+                  </SelectGroup>
+                  <SelectGroup>
+                    <SelectLabel>Pemasukan</SelectLabel>
+                    {categories
+                      .filter((c) => c.type === 'income')
+                      .map((c) => (
+                        <SelectItem key={c.id} value={c.id}>
+                          {c.name}
+                        </SelectItem>
+                      ))}
+                  </SelectGroup>
+                </SelectContent>
+              </Select>
+            </CardHeader>
+            <CardContent>
+              <ChartContainer
+                config={trendChartConfig}
+                className="aspect-auto h-[220px] w-full"
+              >
+                <LineChart
+                  data={trendData}
+                  margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
+                >
+                  <CartesianGrid strokeDasharray="3 3" vertical={false} />
+                  <XAxis dataKey="label" tickLine={false} axisLine={false} />
+                  <YAxis
+                    tickLine={false}
+                    axisLine={false}
+                    width={54}
+                    domain={[0, trendAxis.top]}
+                    ticks={trendAxis.ticks}
+                    tickFormatter={(v) => formatCompactIDR(Number(v))}
+                  />
+                  <ChartTooltip
+                    content={
+                      <ChartTooltipContent
+                        formatter={(val, name) => (
+                          <div className="flex w-full items-center justify-between gap-4">
+                            <span className="text-muted-foreground">
+                              {String(name)}
+                            </span>
+                            <span className="font-semibold tabular-nums text-foreground">
+                              {formatIDR(Number(val))}
+                            </span>
+                          </div>
+                        )}
+                      />
+                    }
+                  />
+                  <Line
+                    type="monotone"
+                    dataKey="value"
+                    name={trendCategory.name}
+                    stroke={trendCategory.color}
+                    strokeWidth={2.5}
+                    dot={false}
+                    activeDot={{ r: 4 }}
+                  />
+                </LineChart>
+              </ChartContainer>
+            </CardContent>
+          </Card>
+        </FadeIn>
+      )}
+
+      {/* Detail transaksi per kategori & periode (fitur lama yang dipertahankan) */}
+      <FadeIn>
+        <Card>
+          <CardHeader className="flex-col gap-2 space-y-0 pb-3 sm:flex-row sm:items-center sm:justify-between">
+            <div>
+              <CardTitle className="text-base font-semibold">
+                Detail {detailKind === 'expense' ? 'Pengeluaran' : 'Pemasukan'}
+              </CardTitle>
+              <p className="text-xs text-muted-foreground">{rangeLabel}</p>
             </div>
-            {detailTx.length === 0 ? (
-              <EmptyChart />
-            ) : (
-              <div className="divide-y divide-hairline overflow-hidden rounded-2xl border border-hairline">
-                {detailTx.map((t) => (
-                  <div key={t.id} className="flex items-start gap-3 px-4 py-2.5">
-                    <div className="min-w-0 flex-1">
-                      <p className="break-words text-sm font-medium text-fg">
-                        {t.note?.trim() || 'Tanpa catatan'}
-                      </p>
-                      <p className="mt-0.5 text-xs text-fg-muted">
-                        {formatDateID(t.date)}
-                      </p>
-                    </div>
-                    <span
-                      className={`shrink-0 text-sm font-semibold tabular-nums ${
-                        detailKind === 'income' ? 'text-pos' : 'text-neg'
-                      }`}
+            <div className="flex flex-wrap items-center gap-2">
+              <Tabs
+                value={detailKind}
+                onValueChange={(v) => {
+                  setDetailKind(v as PieKind)
+                  setDetailCatId(ALL_CATEGORIES)
+                }}
+              >
+                <TabsList>
+                  <TabsTrigger value="expense">Keluar</TabsTrigger>
+                  <TabsTrigger value="income">Masuk</TabsTrigger>
+                </TabsList>
+              </Tabs>
+
+              <Select value={detailCatId} onValueChange={setDetailCatId}>
+                <SelectTrigger className="w-[180px]">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value={ALL_CATEGORIES}>Semua kategori</SelectItem>
+                  {detailByCat.map((d) => (
+                    <SelectItem key={d.catId} value={d.catId}>
+                      {d.name}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+          </CardHeader>
+          <CardContent>
+            {detailByCat.length === 0 ? (
+              <p className="py-10 text-center text-sm text-muted-foreground">
+                Belum ada data di periode ini.
+              </p>
+            ) : detailCatId === ALL_CATEGORIES ? (
+              <>
+                <div className="hidden overflow-hidden rounded-lg border border-border sm:block">
+                  <Table>
+                    <TableHeader>
+                      <TableRow>
+                        <TableHead>Kategori</TableHead>
+                        <TableHead className="text-right">Transaksi</TableHead>
+                        <TableHead className="text-right">Total</TableHead>
+                        <TableHead className="text-right">%</TableHead>
+                      </TableRow>
+                    </TableHeader>
+                    <TableBody>
+                      {detailByCat.map((d) => (
+                        <TableRow
+                          key={d.catId}
+                          onClick={() => setDetailCatId(d.catId)}
+                          className="cursor-pointer"
+                        >
+                          <TableCell>
+                            <span className="flex items-center gap-2 font-medium">
+                              <span
+                                className="h-2.5 w-2.5 shrink-0 rounded-full"
+                                style={{ backgroundColor: d.color }}
+                              />
+                              {d.name}
+                            </span>
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums text-muted-foreground">
+                            {d.count}
+                          </TableCell>
+                          <TableCell
+                            className={`text-right font-semibold tabular-nums ${
+                              detailKind === 'income'
+                                ? 'text-income-foreground'
+                                : 'text-expense-foreground'
+                            }`}
+                          >
+                            {formatIDR(d.total)}
+                          </TableCell>
+                          <TableCell className="text-right tabular-nums text-muted-foreground">
+                            {detailTotalAll > 0
+                              ? Math.round((d.total / detailTotalAll) * 100)
+                              : 0}
+                            %
+                          </TableCell>
+                        </TableRow>
+                      ))}
+                    </TableBody>
+                    <TableFooter>
+                      <TableRow>
+                        <TableCell>Total</TableCell>
+                        <TableCell />
+                        <TableCell className="text-right tabular-nums">
+                          {formatIDR(detailTotalAll)}
+                        </TableCell>
+                        <TableCell />
+                      </TableRow>
+                    </TableFooter>
+                  </Table>
+                </div>
+                <div className="space-y-2 sm:hidden">
+                  {detailByCat.map((d) => (
+                    <Button
+                      key={d.catId}
+                      type="button"
+                      variant="outline"
+                      onClick={() => setDetailCatId(d.catId)}
+                      className="h-auto w-full justify-between px-3 py-2.5 font-normal"
                     >
-                      {formatIDR(t.amount)}
+                      <span className="flex min-w-0 items-center gap-2">
+                        <span
+                          className="h-2.5 w-2.5 shrink-0 rounded-full"
+                          style={{ backgroundColor: d.color }}
+                        />
+                        <span className="truncate font-medium">{d.name}</span>
+                      </span>
+                      <span
+                        className={`shrink-0 text-xs font-semibold tabular-nums ${
+                          detailKind === 'income'
+                            ? 'text-income-foreground'
+                            : 'text-expense-foreground'
+                        }`}
+                      >
+                        {formatIDR(d.total)}
+                      </span>
+                    </Button>
+                  ))}
+                </div>
+              </>
+            ) : (
+              <div className="space-y-3">
+                <div className="flex flex-wrap items-center justify-between gap-2">
+                  <Button
+                    type="button"
+                    variant="link"
+                    size="sm"
+                    onClick={() => setDetailCatId(ALL_CATEGORIES)}
+                    className="h-auto px-0 text-xs"
+                  >
+                    <ChevronLeft className="h-3.5 w-3.5" />
+                    Semua kategori
+                  </Button>
+                  {detailSelected && (
+                    <span className="text-xs text-muted-foreground">
+                      {detailSelected.name} · {detailSelected.count} transaksi ·
+                      Total{' '}
+                      <b
+                        className={
+                          detailKind === 'income'
+                            ? 'text-income-foreground'
+                            : 'text-expense-foreground'
+                        }
+                      >
+                        {formatIDR(detailSelected.total)}
+                      </b>
                     </span>
-                  </div>
-                ))}
+                  )}
+                </div>
+                <div className="divide-y divide-border overflow-hidden rounded-lg border border-border">
+                  {detailTx.map((t) => (
+                    <div
+                      key={t.id}
+                      className="flex items-start justify-between gap-3 px-4 py-2.5"
+                    >
+                      <div className="min-w-0 flex-1">
+                        <p className="break-words text-sm font-medium">
+                          {t.note?.trim() || 'Tanpa catatan'}
+                        </p>
+                        <p className="mt-0.5 text-xs text-muted-foreground">
+                          {formatDateShortID(t.date)}
+                        </p>
+                      </div>
+                      <span
+                        className={`shrink-0 text-sm font-semibold tabular-nums ${
+                          detailKind === 'income'
+                            ? 'text-income-foreground'
+                            : 'text-expense-foreground'
+                        }`}
+                      >
+                        {formatIDR(t.amount)}
+                      </span>
+                    </div>
+                  ))}
+                </div>
               </div>
             )}
-          </div>
-        )}
+          </CardContent>
+        </Card>
       </FadeIn>
-    </div>
-  )
-}
-
-function PieValueTooltip({ active, payload }: any) {
-  if (!active || !payload || payload.length === 0) return null
-  const p = payload[0]?.payload
-  if (!p) return null
-  return (
-    <div style={pieTooltipStyle}>
-      <div style={pieNameStyle}>{p.name}</div>
-      <div>{formatIDR(p.value)}</div>
-    </div>
-  )
-}
-
-function EmptyChart() {
-  return (
-    <div className="grid h-48 place-items-center text-sm text-fg-muted">
-      Belum ada data untuk periode ini.
     </div>
   )
 }

@@ -1,30 +1,16 @@
 import { TrendingUp, TrendingDown, Wallet } from 'lucide-react'
-import { formatIDR } from '../utils/format'
-import { FadeStagger, FadeItem } from './FadeUp'
-
-type Tone = 'pos' | 'neg' | 'accent'
+import { Card } from '@/components/ui/card'
+import { Badge } from '@/components/ui/badge'
+import { FadeItem, FadeStagger } from '@/components/FadeUp'
+import { fmtIn, fmtNet, fmtOut, formatIDR } from '@/utils/format'
 
 interface Props {
   income: number
   expense: number
   balanceLabel?: string
-  /** Catatan kecil di bawah kartu Pemasukan (mis. "termasuk sisa periode lalu"). */
   incomeNote?: string
-  /** Catatan kecil di bawah kartu selisih/saldo. */
   balanceNote?: string
-}
-
-function toneText(t: Tone): string {
-  if (t === 'pos') return 'text-pos'
-  if (t === 'neg') return 'text-neg'
-  return 'text-accent'
-}
-
-function badgeClass(t: Tone): string {
-  const base = 'grid h-9 w-9 place-items-center rounded-full '
-  if (t === 'pos') return base + 'bg-pos/15 text-pos'
-  if (t === 'neg') return base + 'bg-neg/15 text-neg'
-  return base + 'bg-accent-soft text-accent'
+  mobileHeaderLabel?: string
 }
 
 export default function SummaryCards({
@@ -33,62 +19,138 @@ export default function SummaryCards({
   balanceLabel = 'Saldo',
   incomeNote,
   balanceNote,
+  mobileHeaderLabel = 'Ringkasan periode',
 }: Props) {
   const balance = income - expense
-  const cards = [
-    {
-      label: 'Pemasukan',
-      value: income,
-      icon: TrendingUp,
-      tone: 'pos' as Tone,
-      note: incomeNote,
-    },
-    {
-      label: 'Pengeluaran',
-      value: expense,
-      icon: TrendingDown,
-      tone: 'neg' as Tone,
-      note: undefined as string | undefined,
-    },
-    {
-      label: balanceLabel,
-      value: balance,
-      icon: Wallet,
-      tone: (balance >= 0 ? 'accent' : 'neg') as Tone,
-      note: balanceNote,
-    },
-  ]
 
   return (
-    <FadeStagger className="grid grid-cols-1 gap-4 sm:grid-cols-3">
-      {cards.map((c) => {
-        const Icon = c.icon
-        return (
-          <FadeItem
-            key={c.label}
-            className="rounded-2xl border border-hairline bg-elevated p-5 shadow-card"
+    <>
+      {/* Kartu ringkas mobile sesuai acuan mockup v4 */}
+      <Card className="p-4 md:hidden">
+        <div className="flex items-start justify-between gap-2">
+          <div className="min-w-0">
+            <p className="text-xs text-muted-foreground">{mobileHeaderLabel}</p>
+            <p
+              className={`mt-0.5 text-[22px] font-bold leading-tight tabular-nums ${
+                balance >= 0 ? 'text-income-foreground' : 'text-expense-foreground'
+              }`}
+            >
+              {balance >= 0 ? '' : '\u2212'}
+              {formatIDR(Math.abs(balance))}
+            </p>
+          </div>
+          <Badge
+            variant="outline"
+            className={
+              balance >= 0
+                ? 'border-transparent bg-income-muted text-income-foreground'
+                : 'border-transparent bg-expense-muted text-expense-foreground'
+            }
           >
-            <div className="flex items-center justify-between">
-              <span className="text-sm text-fg-muted">{c.label}</span>
-              <span className={badgeClass(c.tone)}>
-                <Icon size={16} />
+            {balance >= 0 ? 'Surplus' : 'Defisit'}
+          </Badge>
+        </div>
+        <div className="mt-3 grid grid-cols-3 gap-2">
+          <div className="min-w-0">
+            <p className="text-xs text-muted-foreground">Masuk</p>
+            <p className="truncate text-xs font-semibold tabular-nums text-income-foreground">
+              {fmtIn(income)}
+            </p>
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs text-muted-foreground">Keluar</p>
+            <p className="truncate text-xs font-semibold tabular-nums text-expense-foreground">
+              {fmtOut(expense)}
+            </p>
+          </div>
+          <div className="min-w-0">
+            <p className="text-xs text-muted-foreground">{balanceLabel}</p>
+            <p
+              className={`truncate text-xs font-semibold tabular-nums ${
+                balance >= 0 ? 'text-income-foreground' : 'text-expense-foreground'
+              }`}
+            >
+              {fmtNet(balance)}
+            </p>
+          </div>
+        </div>
+        {(incomeNote || balanceNote) && (
+          <p className="mt-2 text-xs leading-snug text-muted-foreground">
+            {incomeNote ?? balanceNote}
+          </p>
+        )}
+      </Card>
+
+      {/* Desktop: 3 kartu sejajar */}
+      <FadeStagger className="hidden gap-3 md:grid md:grid-cols-3">
+        <FadeItem index={0}>
+          <Card className="flex h-full flex-col justify-start p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-muted-foreground">
+                Pemasukan
+              </span>
+              <span className="grid h-8 w-8 place-items-center rounded-md bg-income-muted text-income-foreground">
+                <TrendingUp className="h-4 w-4" />
+              </span>
+            </div>
+            <p className="mt-2 text-[22px] font-bold leading-tight tabular-nums text-income-foreground">
+              {fmtIn(income)}
+            </p>
+            {incomeNote && (
+              <p className="mt-1 text-xs leading-snug text-muted-foreground">
+                {incomeNote}
+              </p>
+            )}
+          </Card>
+        </FadeItem>
+
+        <FadeItem index={1}>
+          <Card className="flex h-full flex-col justify-start p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-muted-foreground">
+                Pengeluaran
+              </span>
+              <span className="grid h-8 w-8 place-items-center rounded-md bg-expense-muted text-expense-foreground">
+                <TrendingDown className="h-4 w-4" />
+              </span>
+            </div>
+            <p className="mt-2 text-[22px] font-bold leading-tight tabular-nums text-expense-foreground">
+              {fmtOut(expense)}
+            </p>
+          </Card>
+        </FadeItem>
+
+        <FadeItem index={2}>
+          <Card className="flex h-full flex-col justify-start p-4">
+            <div className="flex items-center justify-between gap-2">
+              <span className="text-xs font-medium text-muted-foreground">
+                {balanceLabel}
+              </span>
+              <span
+                className={`grid h-8 w-8 place-items-center rounded-md ${
+                  balance >= 0
+                    ? 'bg-secondary text-secondary-foreground'
+                    : 'bg-expense-muted text-expense-foreground'
+                }`}
+              >
+                <Wallet className="h-4 w-4" />
               </span>
             </div>
             <p
-              className={`mt-3 font-display text-2xl font-semibold ${toneText(
-                c.tone,
-              )}`}
+              className={`mt-2 text-[22px] font-bold leading-tight tabular-nums ${
+                balance >= 0 ? 'text-income-foreground' : 'text-expense-foreground'
+              }`}
             >
-              {formatIDR(c.value)}
+              {fmtNet(balance)}
             </p>
-            {c.note && (
-              <p className="mt-1 text-[11px] leading-snug text-fg-muted">
-                {c.note}
+            {balanceNote && (
+              <p className="mt-1 text-xs leading-snug text-muted-foreground">
+                {balanceNote}
               </p>
             )}
-          </FadeItem>
-        )
-      })}
-    </FadeStagger>
+          </Card>
+        </FadeItem>
+      </FadeStagger>
+    </>
   )
 }

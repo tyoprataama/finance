@@ -1,108 +1,341 @@
-import { NavLink, Outlet } from 'react-router-dom'
+import { useState } from 'react'
+import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   LayoutDashboard,
   ArrowLeftRight,
   Tags,
-  LogOut,
+  FileSpreadsheet,
+  Settings,
+  Plus,
+  Menu,
   Wallet,
   Sun,
   Moon,
-  FlaskConical,
+  LogOut,
+  HelpCircle,
 } from 'lucide-react'
-import { useAuth } from '../context/AuthContext'
-import { useTheme } from '../context/ThemeContext'
+import { toast } from 'sonner'
+import { useAuth } from '@/context/AuthContext'
+import { useTheme } from '@/context/ThemeContext'
+import {
+  FinanceDataProvider,
+  useFinanceData,
+} from '@/context/FinanceDataContext'
+import {
+  Sidebar,
+  SidebarContent,
+  SidebarFooter,
+  SidebarGroup,
+  SidebarGroupContent,
+  SidebarGroupLabel,
+  SidebarHeader,
+  SidebarInset,
+  SidebarMenu,
+  SidebarMenuButton,
+  SidebarMenuItem,
+  SidebarProvider,
+  SidebarTrigger,
+  useSidebar,
+} from '@/components/ui/sidebar'
+import { Button } from '@/components/ui/button'
+import { Badge } from '@/components/ui/badge'
+import {
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
+import { HelpDialog } from '@/components/HelpDialog'
+import TransactionForm from '@/components/TransactionForm'
 
-const navItems = [
+const NAV_MAIN = [
   { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
   { to: '/transaksi', label: 'Transaksi', icon: ArrowLeftRight, end: false },
   { to: '/kategori', label: 'Kategori', icon: Tags, end: false },
+  {
+    to: '/impor-ekspor',
+    label: 'Impor / Ekspor',
+    icon: FileSpreadsheet,
+    end: false,
+  },
 ]
 
-function pillClass(isActive: boolean): string {
-  const base =
-    'flex items-center gap-2 rounded-full px-3.5 py-2 text-sm font-medium transition'
-  return isActive
-    ? `${base} bg-accent-strong text-white shadow-sm`
-    : `${base} text-fg-muted hover:bg-accent-soft hover:text-accent`
+const NAV_OTHER = [
+  { to: '/pengaturan', label: 'Pengaturan', icon: Settings, end: false },
+]
+
+const PAGE_TITLES: Record<string, string> = {
+  '/': 'Dashboard',
+  '/transaksi': 'Transaksi',
+  '/kategori': 'Kategori',
+  '/impor-ekspor': 'Impor / Ekspor',
+  '/pengaturan': 'Pengaturan',
 }
 
-export default function Layout() {
-  const { signOut, demo, exitDemo } = useAuth()
+function AppShellInner() {
+  const location = useLocation()
+  const navigate = useNavigate()
+  const { user, demo, signOut, exitDemo } = useAuth()
   const { theme, toggle } = useTheme()
+  const { toggleSidebar, setOpenMobile } = useSidebar()
+  const { categories, noteSuggestions, addTransaction } = useFinanceData()
+
+  const [helpOpen, setHelpOpen] = useState(false)
+  const [quickAddOpen, setQuickAddOpen] = useState(false)
+
   const ThemeIcon = theme === 'dark' ? Sun : Moon
+  const pageTitle = PAGE_TITLES[location.pathname] ?? 'KeuanganKu'
+  const contextLabel = demo ? 'Mode Demo' : user?.email ?? 'KeuanganKu'
 
   const handleLogout = () => {
+    setOpenMobile(false)
     if (demo) exitDemo()
     else void signOut()
   }
 
   return (
-    <div className="min-h-screen bg-canvas text-fg">
-      {/* Floating glass navbar */}
-      <header className="fixed inset-x-0 top-4 z-50 px-3">
-        <nav className="glass-surface noise-overlay mx-auto flex max-w-content items-center justify-between gap-2 rounded-full px-2 py-2 shadow-glass">
-          <div className="flex items-center gap-2 pl-1.5">
-            <span className="grid h-9 w-9 place-items-center rounded-full bg-tulus-400 text-white">
-              <Wallet size={17} />
-            </span>
-            <span className="hidden font-display text-base font-semibold tracking-tight sm:block">
-              Keuanganku
-            </span>
-          </div>
-
-          <div className="flex items-center gap-1">
-            {navItems.map((item) => (
-              <NavLink
-                key={item.to}
-                to={item.to}
-                end={item.end}
-                className={({ isActive }) => pillClass(isActive)}
-              >
-                <item.icon size={16} />
-                <span className="hidden sm:inline">{item.label}</span>
-              </NavLink>
-            ))}
-          </div>
-
-          <div className="flex items-center gap-1 pr-1">
-            <button
-              onClick={toggle}
-              aria-label="Ganti tema"
-              className="grid h-9 w-9 place-items-center rounded-full text-fg-muted transition hover:bg-accent-soft hover:text-accent"
-            >
-              <ThemeIcon size={18} />
-            </button>
-            <button
-              onClick={handleLogout}
-              aria-label="Keluar"
-              className="grid h-9 w-9 place-items-center rounded-full text-neg transition hover:bg-neg/10"
-            >
-              <LogOut size={18} />
-            </button>
-          </div>
-        </nav>
-      </header>
-
-      <main className="mx-auto max-w-content px-4 pb-20 pt-24 sm:px-6 md:pt-28">
-        {demo && (
-          <div className="mb-6 flex flex-col gap-3 rounded-2xl border border-hairline bg-surface px-4 py-3 shadow-card sm:flex-row sm:items-center sm:justify-between">
-            <div className="flex items-start gap-2.5 text-sm text-fg-muted">
-              <FlaskConical size={16} className="mt-0.5 shrink-0 text-accent" />
-              <span>
-                Anda sedang di <b className="text-fg">Mode Demo</b>. Data hanya
-                contoh dan tidak tersimpan.
+    <>
+      <Sidebar>
+        <SidebarHeader className="border-b border-sidebar-border px-3 py-3">
+          <div className="flex items-center justify-between gap-2">
+            <div className="flex items-center gap-2">
+              <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-primary text-primary-foreground">
+                <Wallet className="h-4 w-4" />
+              </span>
+              <span className="text-sm font-bold tracking-tight">
+                KeuanganKu
               </span>
             </div>
-            <button
-              onClick={handleLogout}
-              className="shrink-0 self-start whitespace-nowrap rounded-full border border-hairline px-3.5 py-1.5 text-xs font-medium text-fg transition hover:bg-accent-soft hover:text-accent sm:self-auto"
-            >
-              Keluar Demo
-            </button>
+            {demo && (
+              <Badge
+                variant="outline"
+                className="border-transparent bg-warning-muted text-warning"
+              >
+                Mode Demo
+              </Badge>
+            )}
           </div>
-        )}
-        <Outlet />
-      </main>
-    </div>
+          <p className="truncate px-0.5 text-xs text-muted-foreground">
+            {demo ? 'Data simulasi lokal' : user?.email ?? 'Buku Pribadi'}
+          </p>
+        </SidebarHeader>
+
+        <SidebarContent className="py-2">
+          <SidebarGroup>
+            <SidebarGroupLabel>Pembukuan</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {NAV_MAIN.map((item) => {
+                  const active = item.end
+                    ? location.pathname === item.to
+                    : location.pathname.startsWith(item.to)
+                  return (
+                    <SidebarMenuItem key={item.to}>
+                      <SidebarMenuButton
+                        asChild
+                        isActive={active}
+                        onClick={() => setOpenMobile(false)}
+                      >
+                        <NavLink to={item.to} end={item.end}>
+                          <item.icon className="h-4 w-4" />
+                          <span>{item.label}</span>
+                        </NavLink>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  )
+                })}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+
+          <SidebarGroup>
+            <SidebarGroupLabel>Lainnya</SidebarGroupLabel>
+            <SidebarGroupContent>
+              <SidebarMenu>
+                {NAV_OTHER.map((item) => {
+                  const active = location.pathname.startsWith(item.to)
+                  return (
+                    <SidebarMenuItem key={item.to}>
+                      <SidebarMenuButton
+                        asChild
+                        isActive={active}
+                        onClick={() => setOpenMobile(false)}
+                      >
+                        <NavLink to={item.to}>
+                          <item.icon className="h-4 w-4" />
+                          <span>{item.label}</span>
+                        </NavLink>
+                      </SidebarMenuButton>
+                    </SidebarMenuItem>
+                  )
+                })}
+              </SidebarMenu>
+            </SidebarGroupContent>
+          </SidebarGroup>
+        </SidebarContent>
+
+        <SidebarFooter className="border-t border-sidebar-border p-2">
+          <SidebarMenu>
+            <SidebarMenuItem>
+              <SidebarMenuButton onClick={toggle}>
+                <ThemeIcon className="h-4 w-4" />
+                <span>{theme === 'dark' ? 'Mode Terang' : 'Mode Gelap'}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+            <SidebarMenuItem>
+              <SidebarMenuButton onClick={handleLogout}>
+                <LogOut className="h-4 w-4 text-expense-foreground" />
+                <span>{demo ? 'Keluar Demo' : 'Keluar'}</span>
+              </SidebarMenuButton>
+            </SidebarMenuItem>
+          </SidebarMenu>
+        </SidebarFooter>
+      </Sidebar>
+
+      <SidebarInset className="min-w-0">
+        <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border bg-card/95 px-3 backdrop-blur md:px-6">
+          <div className="flex min-w-0 items-center gap-2">
+            <SidebarTrigger
+              className="h-11 w-11 md:hidden"
+              aria-label="Buka menu"
+            />
+            <span className="hidden truncate text-sm font-medium text-muted-foreground md:inline">
+              {contextLabel}
+            </span>
+            <h1 className="truncate text-base font-bold md:hidden">
+              {pageTitle}
+            </h1>
+          </div>
+
+          <div className="flex shrink-0 items-center gap-2">
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              className="h-11 w-11 md:h-9 md:w-9"
+              onClick={() => setHelpOpen(true)}
+              aria-label="Panduan singkat"
+            >
+              <HelpCircle className="h-4 w-4" />
+            </Button>
+            <Button
+              type="button"
+              variant="outline"
+              size="icon"
+              className="h-11 w-11 md:h-9 md:w-9"
+              onClick={toggle}
+              aria-label="Ganti tema"
+            >
+              <ThemeIcon className="h-4 w-4" />
+            </Button>
+          </div>
+        </header>
+
+        <main className="mx-auto w-full max-w-content flex-1 px-3 py-4 pb-24 md:px-6 md:py-6 md:pb-8">
+          <Outlet />
+        </main>
+
+        {/* Bottom navigation mobile (5 item sesuai mockup v4) */}
+        <nav
+          aria-label="Navigasi cepat mobile"
+          className="fixed inset-x-0 bottom-0 z-40 grid h-16 grid-cols-5 items-center border-t border-border bg-card px-1 md:hidden"
+        >
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => navigate('/')}
+            className={`h-12 flex-col gap-0.5 px-1 py-1 text-[11px] leading-tight font-medium ${
+              location.pathname === '/'
+                ? 'font-bold text-primary'
+                : 'text-muted-foreground'
+            }`}
+          >
+            <LayoutDashboard className="h-4 w-4 shrink-0" />
+            <span className="max-w-full truncate">Dashboard</span>
+          </Button>
+
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => navigate('/transaksi')}
+            className={`h-12 flex-col gap-0.5 px-1 py-1 text-[11px] leading-tight font-medium ${
+              location.pathname.startsWith('/transaksi')
+                ? 'font-bold text-primary'
+                : 'text-muted-foreground'
+            }`}
+          >
+            <ArrowLeftRight className="h-4 w-4 shrink-0" />
+            <span className="max-w-full truncate">Transaksi</span>
+          </Button>
+
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => setQuickAddOpen(true)}
+            className="h-12 flex-col gap-0.5 px-1 py-1 text-[11px] leading-tight font-medium text-foreground"
+          >
+            <Plus className="h-4 w-4 shrink-0 text-primary" />
+            <span className="max-w-full truncate">Catat</span>
+          </Button>
+
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={() => navigate('/kategori')}
+            className={`h-12 flex-col gap-0.5 px-1 py-1 text-[11px] leading-tight font-medium ${
+              location.pathname.startsWith('/kategori')
+                ? 'font-bold text-primary'
+                : 'text-muted-foreground'
+            }`}
+          >
+            <Tags className="h-4 w-4 shrink-0" />
+            <span className="max-w-full truncate">Kategori</span>
+          </Button>
+
+          <Button
+            type="button"
+            variant="ghost"
+            onClick={toggleSidebar}
+            className="h-12 flex-col gap-0.5 px-1 py-1 text-[11px] leading-tight font-medium text-muted-foreground"
+          >
+            <Menu className="h-4 w-4 shrink-0" />
+            <span className="max-w-full truncate">Menu</span>
+          </Button>
+        </nav>
+      </SidebarInset>
+
+      <HelpDialog open={helpOpen} onOpenChange={setHelpOpen} />
+
+      <Dialog open={quickAddOpen} onOpenChange={setQuickAddOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Tambah Transaksi</DialogTitle>
+            <DialogDescription>
+              Catat pemasukan atau pengeluaran baru.
+            </DialogDescription>
+          </DialogHeader>
+          <TransactionForm
+            categories={categories}
+            noteSuggestions={noteSuggestions}
+            onSubmit={addTransaction}
+            onDone={() => {
+              setQuickAddOpen(false)
+              toast.success('Transaksi ditambahkan.')
+            }}
+          />
+        </DialogContent>
+      </Dialog>
+    </>
+  )
+}
+
+export default function Layout() {
+  return (
+    <FinanceDataProvider>
+      <SidebarProvider>
+        <AppShellInner />
+      </SidebarProvider>
+    </FinanceDataProvider>
   )
 }

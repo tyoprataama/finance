@@ -1,36 +1,48 @@
-import { useCallback, useEffect, useState } from 'react'
-import { supabase } from '../lib/supabase'
-import type { Category, CategoryInput } from '../types'
-import { useAuth } from '../context/AuthContext'
+import { useCallback, useEffect, useRef, useState } from 'react'
+import { supabase } from '@/lib/supabase'
+import type { Category, CategoryInput } from '@/types'
+import { useAuth } from '@/context/AuthContext'
 import {
   demoAddCategory,
   demoDeleteCategory,
   demoUpdateCategory,
   getDemoCategories,
   subscribeDemo,
-} from '../lib/demo'
+} from '@/lib/demo'
 
 export function useCategories() {
   const { user, demo } = useAuth()
   const [categories, setCategories] = useState<Category[]>([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
+  const hasLoadedRef = useRef(false)
 
   const load = useCallback(async () => {
     if (demo) {
       setCategories(getDemoCategories())
+      setError(null)
+      hasLoadedRef.current = true
       setLoading(false)
       return
     }
-    if (!user) return
-    setLoading(true)
-    const { data, error } = await supabase
+    if (!user) {
+      setLoading(false)
+      return
+    }
+    setError(null)
+    if (!hasLoadedRef.current) setLoading(true)
+
+    const { data, error: err } = await supabase
       .from('finance_categories')
       .select('*')
       .order('type', { ascending: true })
       .order('created_at', { ascending: true })
-    if (error) setError(error.message)
-    else setCategories((data ?? []) as Category[])
+    if (err) {
+      setError(err.message)
+    } else {
+      setCategories((data ?? []) as Category[])
+      hasLoadedRef.current = true
+    }
     setLoading(false)
   }, [user, demo])
 
@@ -47,14 +59,14 @@ export function useCategories() {
       return null
     }
     if (!user) return 'Belum login'
-    const { error } = await supabase.from('finance_categories').insert({
+    const { error: err } = await supabase.from('finance_categories').insert({
       user_id: user.id,
       name: input.name,
       type: input.type,
       color: input.color,
       icon: input.icon ?? null,
     })
-    if (error) return error.message
+    if (err) return err.message
     await load()
     return null
   }
@@ -67,8 +79,11 @@ export function useCategories() {
       demoUpdateCategory(id, patch)
       return null
     }
-    const { error } = await supabase.from('finance_categories').update(patch).eq('id', id)
-    if (error) return error.message
+    const { error: err } = await supabase
+      .from('finance_categories')
+      .update(patch)
+      .eq('id', id)
+    if (err) return err.message
     await load()
     return null
   }
@@ -78,8 +93,11 @@ export function useCategories() {
       demoDeleteCategory(id)
       return null
     }
-    const { error } = await supabase.from('finance_categories').delete().eq('id', id)
-    if (error) return error.message
+    const { error: err } = await supabase
+      .from('finance_categories')
+      .delete()
+      .eq('id', id)
+    if (err) return err.message
     await load()
     return null
   }
