@@ -1,4 +1,6 @@
 import type {
+  GoodsReceipt,
+  GoodsReceiptInput,
   ProcurementStage,
   ProcItem,
   PurchaseOrder,
@@ -7,6 +9,8 @@ import type {
   QuoteDraftRow,
   QuoteInput,
   Vendor,
+  VendorInvoice,
+  VendorPayment,
   VendorPrice,
 } from '@/types'
 
@@ -44,28 +48,346 @@ export function calcSavingsVsRef(
   return calcLineAmount(qty, refPrice) - calcQuoteTotal(qty, unitPrice, shipping)
 }
 
+function roundQty2(n: number): number {
+  return Math.round((Number(n) || 0) * 100) / 100
+}
+
+/**
+ * Mengurai qty non-negatif (menerima 0 dan desimal maks 2 angka dengan "." atau ",").
+ * Menolak huruf, negatif, atau lebih dari 2 desimal.
+ */
+export function parseNonNegativeQtyInput(raw: string): {
+  valid: boolean
+  value: number
+  error: string | null
+} {
+  const s = raw.trim()
+  if (!s) return { valid: true, value: 0, error: null }
+  if (!/^\d+([.,]\d{1,2})?$/.test(s)) {
+    if (/^\d[\d.,]*$/.test(s)) {
+      return {
+        valid: false,
+        value: 0,
+        error: 'Jumlah maksimal 2 desimal; tulis tanpa pemisah ribuan.',
+      }
+    }
+    return { valid: false, value: 0, error: 'Jumlah harus berupa angka.' }
+  }
+  const n = Number(s.replace(',', '.'))
+  if (!Number.isFinite(n) || n < 0) {
+    return { valid: false, value: 0, error: 'Jumlah tidak boleh negatif.' }
+  }
+  return { valid: true, value: roundQty2(n), error: null }
+}
+
+export function getPoActiveGrns(
+  poId: string,
+  grns: GoodsReceipt[],
+): GoodsReceipt[] {
+  return grns.filter((g) => g.po_id === poId && !g.voided_at)
+}
+
+export function getPoReceivedQty(poId: string, grns: GoodsReceipt[]): number {
+  return roundQty2(
+    getPoActiveGrns(poId, grns).reduce(
+      (sum, g) => sum + (Number(g.qty_received) || 0),
+      0,
+    ),
+  )
+}
+
+export function getPoRejectedQty(poId: string, grns: GoodsReceipt[]): number {
+  return roundQty2(
+    getPoActiveGrns(poId, grns).reduce(
+      (sum, g) => sum + (Number(g.qty_rejected) || 0),
+      0,
+    ),
+  )
+}
+
+export function isPoReceiveDone(
+  po: Pick<PurchaseOrder, 'id' | 'qty_ordered' | 'closed_short'>,
+  grns: GoodsReceipt[],
+): boolean {
+  return (
+    Boolean(po.closed_short) ||
+    getPoReceivedQty(po.id, grns) >= Number(po.qty_ordered)
+  )
+}
+
+export function validateGrnInput(
+  po: Pick<
+    PurchaseOrder,
+    'id' | 'qty_ordered' | 'unit' | 'closed_short' | 'voided_at'
+  >,
+  grns: GoodsReceipt[],
+  payments: VendorPayment[],
+  input: GoodsReceiptInput,
+): { valid: boolean; error: string | null; remaining: number } {
+  const already = getPoReceivedQty(po.id, grns)
+  const remaining = Math.max(0, roundQty2(Number(po.qty_ordered) - already))
+  if (po.voided_at) {
+    return { valid: false, error: 'Pesanan sudah dibatalkan.', remaining }
+  }
+  if (po.closed_short) {
+    return { valid: false, error: 'Sisa pesanan ini sudah ditutup.', remaining }
+  }
+  if (payments.some((p) => p.po_id === po.id && !p.voided_at)) {
+    return { valid: false, error: 'Pesanan sudah dibayar.', remaining }
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test((input.date || '').trim())) {
+    return { valid: false, error: 'Tanggal terima wajib diisi.', remaining }
+  }
+  const recv = roundQty2(input.qty_received)
+  const rej = roundQty2(input.qty_rejected)
+  if (!Number.isFinite(recv) || !Number.isFinite(rej) || recv < 0 || rej < 0) {
+    return { valid: false, error: 'Jumlah tidak valid.', remaining }
+  }
+  if (recv === 0 && rej === 0) {
+    return {
+      valid: false,
+      error: 'Isi jumlah diterima baik atau ditolak lebih dari 0.',
+      remaining,
+    }
+  }
+  if (remaining <= 0) {
+    return {
+      valid: false,
+      error: 'Pesanan ini sudah diterima lengkap.',
+      remaining: 0,
+    }
+  }
+  if (recv > remaining) {
+    return {
+      valid: false,
+      error: `Melebihi sisa pesanan (${remaining} ${po.unit}).`,
+      remaining,
+    }
+  }
+  return { valid: true, error: null, remaining }
+}
+
+export function canVoidGrn(
+  po: Pick<PurchaseOrder, 'id' | 'closed_short'>,
+  payments: VendorPayment[],
+): { allowed: boolean; error: string | null } {
+  if (po.closed_short) {
+    return {
+      allowed: false,
+      error: 'Penerimaan tidak dapat dibatalkan setelah sisa PO ditutup.',
+    }
+  }
+  if (payments.some((p) => p.po_id === po.id && !p.voided_at)) {
+    return {
+      allowed: false,
+      error: 'Penerimaan tidak dapat dibatalkan setelah PO dibayar.',
+    }
+  }
+  return { allowed: true, error: null }
+}
+
+export function canClosePoShort(
+  po: Pick<PurchaseOrder, 'id' | 'qty_ordered' | 'closed_short' | 'voided_at'>,
+  grns: GoodsReceipt[],
+): {
+  allowed: boolean
+  error: string | null
+  received: number
+  remaining: number
+} {
+  const received = getPoReceivedQty(po.id, grns)
+  const remaining = Math.max(0, roundQty2(Number(po.qty_ordered) - received))
+  if (po.voided_at) {
+    return {
+      allowed: false,
+      error: 'Pesanan sudah dibatalkan.',
+      received,
+      remaining,
+    }
+  }
+  if (po.closed_short) {
+    return {
+      allowed: false,
+      error: 'Sisa pesanan ini sudah ditutup.',
+      received,
+      remaining,
+    }
+  }
+  if (received <= 0) {
+    return {
+      allowed: false,
+      error: 'Belum ada barang yang diterima pada pesanan ini.',
+      received,
+      remaining,
+    }
+  }
+  if (remaining <= 0) {
+    return {
+      allowed: false,
+      error: 'Pesanan sudah diterima lengkap.',
+      received,
+      remaining,
+    }
+  }
+  return { allowed: true, error: null, received, remaining }
+}
+
+export interface VendorInvoiceMatchSummary {
+  matchStatus: StageStatus
+  matchOk: boolean
+  diff: number
+  expectedTotal: number
+  payableAmount: number
+}
+
+/**
+ * Aturan 6.7:
+ * Cocok = jumlah ditagih sama dengan diterima dan total = diterima * harga PO + ongkir PO.
+ * Bila tidak cocok: "Bermasalah", pilih minta revisi (`revision_requested`) atau setujui selisih (`approved_variance`).
+ */
+export function evaluateVendorInvoiceMatch(
+  po: Pick<PurchaseOrder, 'unit_price' | 'shipping'>,
+  grnQty: number,
+  inv: Pick<VendorInvoice, 'qty_billed' | 'total_amount' | 'resolution'> | null,
+): VendorInvoiceMatchSummary {
+  const expectedTotal = calcQuoteTotal(grnQty, po.unit_price, po.shipping)
+  if (!inv) {
+    return {
+      matchStatus: 'Perlu tindakan',
+      matchOk: false,
+      diff: 0,
+      expectedTotal,
+      payableAmount: 0,
+    }
+  }
+  const billedTotal = Math.round(Number(inv.total_amount) || 0)
+  const diff = billedTotal - expectedTotal
+  const qtyMatches =
+    Math.round((Number(inv.qty_billed) || 0) * 100) === Math.round(grnQty * 100)
+  const matchOk =
+    inv.resolution !== 'revision_requested' &&
+    ((qtyMatches && diff === 0) || inv.resolution === 'approved_variance')
+  return {
+    matchStatus: matchOk ? 'Selesai' : 'Bermasalah',
+    matchOk,
+    diff,
+    expectedTotal,
+    payableAmount: matchOk ? billedTotal : 0,
+  }
+}
+
+export function canRecordVendorInvoice(
+  po: Pick<PurchaseOrder, 'id' | 'qty_ordered' | 'closed_short' | 'voided_at'>,
+  grns: GoodsReceipt[],
+  existingInv: Pick<VendorInvoice, 'resolution'> | null,
+  activePayment: VendorPayment | null,
+): { allowed: boolean; error: string | null } {
+  if (po.voided_at) {
+    return { allowed: false, error: 'Pesanan sudah dibatalkan.' }
+  }
+  if (activePayment) {
+    return { allowed: false, error: 'Tagihan terkunci karena PO sudah dibayar.' }
+  }
+  const received = getPoReceivedQty(po.id, grns)
+  if (received <= 0) {
+    return { allowed: false, error: 'Catat penerimaan barang terlebih dahulu.' }
+  }
+  const done = isPoReceiveDone(po, grns)
+  if (existingInv) {
+    if (existingInv.resolution === 'revision_requested') {
+      return { allowed: true, error: null }
+    }
+    return {
+      allowed: false,
+      error: 'Tagihan sudah dicatat. Tinjau selisih pada detail pengadaan.',
+    }
+  }
+  if (!done) {
+    return {
+      allowed: false,
+      error:
+        'Terima sisa pesanan atau tutup sisa PO sebelum mencatat tagihan.',
+    }
+  }
+  return { allowed: true, error: null }
+}
+
 export interface ProcurementCaseSummary {
   pr: PurchaseRequest
   quotes: Quote[]
   chosenQuote: Quote | null
   activePo: PurchaseOrder | null
   isQuoteLocked: boolean
+  grns: GoodsReceipt[]
+  allGrns: GoodsReceipt[]
+  grnQty: number
+  grnRejectedQty: number
+  isReceiveDone: boolean
+  vendorInvoice: VendorInvoice | null
+  vendorPayment: VendorPayment | null
+  allPayments: VendorPayment[]
+  matchStatus: StageStatus
+  matchOk: boolean
+  invoiceDiff: number
+  expectedInvoiceTotal: number
+  payableAmount: number
 }
 
 export function getProcurementCase(
   pr: PurchaseRequest,
   quotes: Quote[],
   pos: PurchaseOrder[],
+  grns: GoodsReceipt[] = [],
+  vendorInvoices: VendorInvoice[] = [],
+  vendorPayments: VendorPayment[] = [],
 ): ProcurementCaseSummary {
   const activeQuotes = quotes.filter((q) => q.pr_id === pr.id && q.is_active)
   const chosenQuote = activeQuotes.find((q) => q.is_chosen) ?? null
   const activePo = pos.find((p) => p.pr_id === pr.id && !p.voided_at) ?? null
+  const poAllGrns = activePo
+    ? grns.filter((g) => g.po_id === activePo.id)
+    : []
+  const activeGrns = poAllGrns.filter((g) => !g.voided_at)
+  const grnQty = activePo ? getPoReceivedQty(activePo.id, grns) : 0
+  const grnRejectedQty = activePo ? getPoRejectedQty(activePo.id, grns) : 0
+  const isReceiveDone = activePo ? isPoReceiveDone(activePo, grns) : false
+  const vendorInvoice = activePo
+    ? (vendorInvoices.find((v) => v.po_id === activePo.id && !v.voided_at) ??
+      null)
+    : null
+  const allPayments = activePo
+    ? vendorPayments.filter((p) => p.po_id === activePo.id)
+    : []
+  const vendorPayment = allPayments.find((p) => !p.voided_at) ?? null
+  const match = activePo
+    ? evaluateVendorInvoiceMatch(activePo, grnQty, vendorInvoice)
+    : {
+        matchStatus: 'Perlu tindakan' as StageStatus,
+        matchOk: false,
+        diff: 0,
+        expectedTotal: 0,
+        payableAmount: 0,
+      }
+
   return {
     pr,
     quotes: activeQuotes,
     chosenQuote,
     activePo,
     isQuoteLocked: Boolean(activePo),
+    grns: activeGrns,
+    allGrns: poAllGrns,
+    grnQty,
+    grnRejectedQty,
+    isReceiveDone,
+    vendorInvoice,
+    vendorPayment,
+    allPayments,
+    matchStatus: match.matchStatus,
+    matchOk: match.matchOk,
+    invoiceDiff: match.diff,
+    expectedInvoiceTotal: match.expectedTotal,
+    payableAmount: match.payableAmount,
   }
 }
 
@@ -275,7 +597,15 @@ export function validateQuoteSelection(
 }
 
 export type StageStatus = 'Perlu tindakan' | 'Menunggu' | 'Selesai' | 'Bermasalah'
-export type StageActionKind = 'rfq' | 'case' | 'create-po' | 'print-po'
+export type StageActionKind =
+  | 'rfq'
+  | 'case'
+  | 'create-po'
+  | 'print-po'
+  | 'create-grn'
+  | 'close-po'
+  | 'create-vinv'
+  | 'pay'
 
 export interface Stage1Row {
   key: string
@@ -288,6 +618,7 @@ export interface Stage1Row {
   status: StageStatus
   actionLabel: string
   actionKind: StageActionKind
+  voided?: boolean
 }
 
 export interface Stage2Row {
@@ -301,6 +632,7 @@ export interface Stage2Row {
   status: StageStatus
   actionLabel: string
   actionKind: StageActionKind
+  voided?: boolean
 }
 
 export interface Stage3Row {
@@ -315,26 +647,83 @@ export interface Stage3Row {
   status: StageStatus
   actionLabel: string
   actionKind: StageActionKind
+  voided?: boolean
 }
 
-export type StageRow = Stage1Row | Stage2Row | Stage3Row
+export interface Stage4Row {
+  key: string
+  prId: string
+  poId: string
+  number: string
+  poNumber: string
+  orderedLabel: string
+  receivedLabel: string
+  rejectedLabel: string
+  status: StageStatus
+  actionLabel: string
+  actionKind: StageActionKind
+  canClose: boolean
+  voided?: boolean
+}
+
+export interface Stage5Row {
+  key: string
+  prId: string
+  poId: string
+  number: string
+  poNumber: string
+  receivedLabel: string
+  billedAmount: number | null
+  diff: number
+  status: StageStatus
+  actionLabel: string
+  actionKind: StageActionKind
+  voided?: boolean
+}
+
+export interface Stage6Row {
+  key: string
+  prId: string
+  poId: string
+  number: string
+  vendorName: string
+  amount: number
+  date: string
+  status: StageStatus
+  actionLabel: string
+  actionKind: StageActionKind
+  voided?: boolean
+}
+
+export type StageRow =
+  | Stage1Row
+  | Stage2Row
+  | Stage3Row
+  | Stage4Row
+  | Stage5Row
+  | Stage6Row
 
 /**
  * Aturan 6.2: "Perlu tindakan" = ada tindakan yang benar-benar belum selesai di tab ini.
- * Cetak PO pada PO terbit bukan tugas tertunda (`needsAction === false`).
+ * Cetak PO pada PO terbit dan dokumen dibatalkan bukan tugas tertunda (`needsAction === false`).
  */
-export function needsAction(row: Pick<StageRow, 'status' | 'actionKind'>): boolean {
-  return row.status !== 'Selesai' && row.actionKind !== 'print-po'
+export function needsAction(
+  row: Pick<StageRow, 'status' | 'actionKind' | 'voided'>,
+): boolean {
+  return !row.voided && row.status !== 'Selesai' && row.actionKind !== 'print-po'
 }
 
 export interface ProcurementStages {
   1: Stage1Row[]
   2: Stage2Row[]
   3: Stage3Row[]
+  4: Stage4Row[]
+  5: Stage5Row[]
+  6: Stage6Row[]
 }
 
 /**
- * Aturan 6.2 (Fase 3 = 3 tahap aktif: Permintaan, Penawaran, Pesanan).
+ * Aturan 6.2 (Fase 4 = 6 tahap aktif: Permintaan, Penawaran, Pesanan, Penerimaan, Tagihan, Pembayaran).
  * Satu dokumen hanya berstatus Perlu tindakan di tepat satu tab.
  */
 export function buildStageRows(
@@ -342,9 +731,12 @@ export function buildStageRows(
   quotes: Quote[],
   pos: PurchaseOrder[],
   _items?: ProcItem[],
+  grns: GoodsReceipt[] = [],
+  vendorInvoices: VendorInvoice[] = [],
+  vendorPayments: VendorPayment[] = [],
 ): ProcurementStages {
   const t1: Stage1Row[] = prs.map((pr) => {
-    const info = getProcurementCase(pr, quotes, pos)
+    const info = getProcurementCase(pr, quotes, pos, grns, vendorInvoices, vendorPayments)
     const hasQuotes = info.quotes.length > 0
     const status: StageStatus = pr.voided_at
       ? 'Bermasalah'
@@ -362,13 +754,14 @@ export function buildStageRows(
       status,
       actionLabel: pr.voided_at ? 'Lihat' : hasQuotes ? 'Lihat' : 'Cari penawaran',
       actionKind: pr.voided_at ? 'case' : hasQuotes ? 'case' : 'rfq',
+      voided: Boolean(pr.voided_at),
     }
   })
 
   const t2: Stage2Row[] = prs
     .filter((pr) => !pr.voided_at)
     .map((pr): Stage2Row | null => {
-      const info = getProcurementCase(pr, quotes, pos)
+      const info = getProcurementCase(pr, quotes, pos, grns, vendorInvoices, vendorPayments)
       if (info.quotes.length === 0) return null
       const chosen = info.chosenQuote
       const total = chosen
@@ -411,7 +804,7 @@ export function buildStageRows(
   )
 
   const t3Pending: Stage3Row[] = readyForPo.map((pr) => {
-    const info = getProcurementCase(pr, quotes, pos)
+    const info = getProcurementCase(pr, quotes, pos, grns, vendorInvoices, vendorPayments)
     const total = info.chosenQuote
       ? calcQuoteTotal(pr.qty, info.chosenQuote.unit_price, info.chosenQuote.shipping)
       : 0
@@ -431,7 +824,13 @@ export function buildStageRows(
   })
 
   const t3Pos: Stage3Row[] = pos.map((po) => {
-    const status: StageStatus = po.voided_at ? 'Bermasalah' : 'Selesai'
+    const rcv = getPoReceivedQty(po.id, grns)
+    const done = isPoReceiveDone(po, grns)
+    const status: StageStatus = po.voided_at
+      ? 'Bermasalah'
+      : done
+        ? 'Selesai'
+        : 'Menunggu'
     return {
       key: po.id,
       prId: po.pr_id,
@@ -439,15 +838,157 @@ export function buildStageRows(
       number: po.number,
       vendorName: po.vendor_name,
       itemName: po.item_name,
-      qtyLabel: `${po.qty_ordered} ${po.unit}`,
+      qtyLabel: po.voided_at
+        ? `${po.qty_ordered} ${po.unit}`
+        : `${rcv}/${po.qty_ordered} ${po.unit}`,
       total: Number(po.total_amount),
       status,
       actionLabel: po.voided_at ? 'Lihat' : 'Cetak PO',
       actionKind: po.voided_at ? 'case' : 'print-po',
+      voided: Boolean(po.voided_at),
     }
   })
 
-  return { 1: t1, 2: t2, 3: [...t3Pending, ...t3Pos] }
+  // Tab 4: Penerimaan (GRN)
+  const t4: Stage4Row[] = []
+  for (const po of pos) {
+    if (po.voided_at) continue
+    const totRcv = getPoReceivedQty(po.id, grns)
+    const totRej = getPoRejectedQty(po.id, grns)
+    const activeGrns = getPoActiveGrns(po.id, grns)
+    const paid = vendorPayments.some((p) => p.po_id === po.id && !p.voided_at)
+    if (!isPoReceiveDone(po, grns)) {
+      t4.push({
+        key: `open-${po.id}`,
+        prId: po.pr_id,
+        poId: po.id,
+        number: activeGrns.length ? `${activeGrns[0].number} (sisa)` : 'Belum dicatat',
+        poNumber: po.number,
+        orderedLabel: `${po.qty_ordered} ${po.unit}`,
+        receivedLabel: `${totRcv} ${po.unit}`,
+        rejectedLabel: `${totRej} ${po.unit}`,
+        status: 'Perlu tindakan',
+        actionLabel: paid ? 'Tutup sisa' : 'Catat terima',
+        actionKind: paid ? 'close-po' : 'create-grn',
+        canClose: !paid && totRcv > 0,
+      })
+    } else {
+      for (const g of activeGrns) {
+        t4.push({
+          key: g.id,
+          prId: po.pr_id,
+          poId: po.id,
+          number: g.number,
+          poNumber: po.number,
+          orderedLabel: `${po.qty_ordered} ${po.unit}`,
+          receivedLabel: `${g.qty_received} ${po.unit}`,
+          rejectedLabel: `${g.qty_rejected} ${po.unit}`,
+          status: 'Selesai',
+          actionLabel: 'Detail',
+          actionKind: 'case',
+          canClose: false,
+        })
+      }
+    }
+  }
+
+  // Tab 5: Tagihan
+  const t5: Stage5Row[] = pos
+    .filter((po) => {
+      if (po.voided_at) return false
+      const rcv = getPoReceivedQty(po.id, grns)
+      const hasInv = vendorInvoices.some((v) => v.po_id === po.id && !v.voided_at)
+      return rcv > 0 && (isPoReceiveDone(po, grns) || hasInv)
+    })
+    .map((po) => {
+      const rcv = getPoReceivedQty(po.id, grns)
+      const inv =
+        vendorInvoices.find((v) => v.po_id === po.id && !v.voided_at) ?? null
+      if (!inv) {
+        return {
+          key: `inv-${po.id}`,
+          prId: po.pr_id,
+          poId: po.id,
+          number: 'Belum dicatat',
+          poNumber: po.number,
+          receivedLabel: `${rcv} ${po.unit}`,
+          billedAmount: null,
+          diff: 0,
+          status: 'Perlu tindakan',
+          actionLabel: 'Catat tagihan',
+          actionKind: 'create-vinv',
+        }
+      }
+      const match = evaluateVendorInvoiceMatch(po, rcv, inv)
+      return {
+        key: inv.id,
+        prId: po.pr_id,
+        poId: po.id,
+        number: inv.invoice_number,
+        poNumber: po.number,
+        receivedLabel: `${rcv} ${po.unit}`,
+        billedAmount: Number(inv.total_amount),
+        diff: match.diff,
+        status: match.matchStatus,
+        actionLabel: match.matchOk ? 'Detail' : 'Tinjau selisih',
+        actionKind: 'case',
+      }
+    })
+
+  // Tab 6: Pembayaran
+  const readyToPay: Stage6Row[] = pos
+    .filter((po) => !po.voided_at)
+    .map((po) => {
+      const rcv = getPoReceivedQty(po.id, grns)
+      const inv =
+        vendorInvoices.find((v) => v.po_id === po.id && !v.voided_at) ?? null
+      const pay =
+        vendorPayments.find((p) => p.po_id === po.id && !p.voided_at) ?? null
+      const match = evaluateVendorInvoiceMatch(po, rcv, inv)
+      return { po, inv, pay, match }
+    })
+    .filter(
+      (x): x is { po: PurchaseOrder; inv: VendorInvoice; pay: null; match: VendorInvoiceMatchSummary } =>
+        Boolean(x.inv && x.match.matchOk && !x.pay),
+    )
+    .map(({ po, inv, match }) => ({
+      key: `pay-${po.id}`,
+      prId: po.pr_id,
+      poId: po.id,
+      number: 'Siap dibayar',
+      vendorName: po.vendor_name,
+      amount: match.payableAmount,
+      date: inv.date,
+      status: 'Perlu tindakan',
+      actionLabel: 'Bayar',
+      actionKind: 'pay',
+    }))
+
+  const paidRows: Stage6Row[] = vendorPayments.map((p) => {
+    const po = pos.find((x) => x.id === p.po_id)
+    return {
+      key: p.id,
+      prId: po?.pr_id ?? '',
+      poId: p.po_id,
+      number: p.number,
+      vendorName: po?.vendor_name ?? '—',
+      amount: Number(p.amount),
+      date: p.date,
+      status: p.voided_at ? 'Bermasalah' : 'Selesai',
+      actionLabel: 'Detail',
+      actionKind: 'case',
+      voided: Boolean(p.voided_at),
+    }
+  })
+
+  return {
+    1: t1,
+    2: t2,
+    3: [...t3Pending, ...t3Pos],
+    4: t4,
+    5: t5,
+    6: [...readyToPay, ...paidRows],
+  }
 }
 
 export function countTabNeedsAction(
@@ -459,7 +1000,7 @@ export function countTabNeedsAction(
 
 export function nextDemoProcNumber(
   existingNumbers: string[],
-  prefix: 'PR' | 'PO',
+  prefix: 'PR' | 'PO' | 'GRN' | 'PAY',
   dateISO: string,
 ): string {
   const yyyy = (dateISO || new Date().toISOString().slice(0, 10)).slice(0, 4)

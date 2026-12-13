@@ -42,6 +42,7 @@ interface Props {
   defaultDate?: string
   isBusiness?: boolean
   linkedReceiptNumber?: string | null
+  linkedPoNumber?: string | null
   noteSuggestions?: Record<TxType, string[]>
   onSubmit: (input: TransactionInput) => Promise<string | null>
   onDone: () => void
@@ -57,6 +58,7 @@ export default function TransactionForm({
   defaultDate,
   isBusiness = false,
   linkedReceiptNumber,
+  linkedPoNumber,
   noteSuggestions,
   onSubmit,
   onDone,
@@ -64,7 +66,9 @@ export default function TransactionForm({
 }: Props) {
   const isVoided = Boolean(initial?.voided_at)
   const isReceiptLinked = Boolean(linkedReceiptNumber)
-  const lockTypeAndAmount = isVoided || isReceiptLinked
+  const isPoLinked = Boolean(linkedPoNumber)
+  const isDocLinked = isReceiptLinked || isPoLinked
+  const lockTypeAndAmount = isVoided || isDocLinked
   const [type, setType] = useState<TxType>(initial?.type ?? 'expense')
   const [amountRaw, setAmountRaw] = useState<string>(
     initial ? groupThousands(String(Math.round(initial.amount))) : '',
@@ -158,9 +162,9 @@ export default function TransactionForm({
       setError(parsed.error ?? 'Nominal tidak valid.')
       return
     }
-    const finalType = isReceiptLinked && initial ? initial.type : type
+    const finalType = isDocLinked && initial ? initial.type : type
     const finalAmount =
-      isReceiptLinked && initial ? initial.amount : parsed.value
+      isDocLinked && initial ? initial.amount : parsed.value
     setSaving(true)
     const err = await onSubmit({
       type: finalType,
@@ -223,6 +227,22 @@ export default function TransactionForm({
           </div>
         )}
 
+        {!isReceiptLinked && isPoLinked && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-secondary/50 px-3 py-2 text-xs">
+            <div className="flex items-center gap-2">
+              <Badge variant="outline" className="bg-background font-semibold">
+                {linkedPoNumber}
+              </Badge>
+              <span className="font-medium text-foreground">
+                Transaksi dari pembayaran PO
+              </span>
+            </div>
+            <span className="text-muted-foreground">
+              Tipe dan nominal dikunci
+            </span>
+          </div>
+        )}
+
         <Tabs
           value={type}
           onValueChange={(v) => {
@@ -252,7 +272,7 @@ export default function TransactionForm({
               inputMode="decimal"
               autoComplete="off"
               disabled={lockTypeAndAmount}
-              readOnly={isReceiptLinked}
+              readOnly={isDocLinked}
               value={amountRaw}
               onChange={(e) => {
                 if (lockTypeAndAmount) return
@@ -414,7 +434,9 @@ export default function TransactionForm({
             <DialogDescription>
               {linkedReceiptNumber
                 ? `Transaksi ini berasal dari nota lunas ${linkedReceiptNumber}. Jika dibatalkan, status nota akan kembali Belum lunas.`
-                : 'Riwayat tetap tersimpan sebagai arsip batal dan tidak ikut total maupun saldo.'}
+                : linkedPoNumber
+                  ? `Transaksi ini berasal dari pembayaran ${linkedPoNumber}. Jika dibatalkan, ${linkedPoNumber} akan kembali siap dibayar.`
+                  : 'Riwayat tetap tersimpan sebagai arsip batal dan tidak ikut total maupun saldo.'}
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleConfirmVoid} className="space-y-3">

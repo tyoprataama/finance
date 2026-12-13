@@ -1174,7 +1174,7 @@ export default function Dashboard() {
                       type="button"
                       variant="outline"
                       onClick={() => setDetailCatId(d.catId)}
-                      className="h-auto w-full justify-between px-3 py-2.5 font-normal"
+                      className="h-auto w-full justify-between gap-2 px-3 py-2.5 font-normal"
                     >
                       <span className="flex min-w-0 items-center gap-2">
                         <span
@@ -1184,7 +1184,7 @@ export default function Dashboard() {
                         <span className="truncate font-medium">{d.name}</span>
                       </span>
                       <span
-                        className={`shrink-0 text-xs font-semibold tabular-nums ${
+                        className={`shrink-0 whitespace-nowrap text-xs font-semibold tabular-nums ${
                           detailKind === 'income'
                             ? 'text-income-foreground'
                             : 'text-expense-foreground'
@@ -1231,8 +1231,8 @@ export default function Dashboard() {
                       key={t.id}
                       className="flex items-start justify-between gap-3 px-4 py-2.5"
                     >
-                      <div className="min-w-0 flex-1">
-                        <p className="break-words text-sm font-medium">
+                      <div className="min-w-0 flex-1 overflow-hidden">
+                        <p className="break-words text-sm font-medium leading-snug">
                           {t.note?.trim() || 'Tanpa catatan'}
                         </p>
                         <p className="mt-0.5 text-xs text-muted-foreground">
@@ -1240,7 +1240,7 @@ export default function Dashboard() {
                         </p>
                       </div>
                       <span
-                        className={`shrink-0 text-sm font-semibold tabular-nums ${
+                        className={`shrink-0 whitespace-nowrap text-sm font-semibold tabular-nums ${
                           detailKind === 'income'
                             ? 'text-income-foreground'
                             : 'text-expense-foreground'

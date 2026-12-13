@@ -4,6 +4,7 @@ import { useTransactions } from '@/hooks/useTransactions'
 import { useCategories } from '@/hooks/useCategories'
 import { useOpeningBalances } from '@/hooks/useOpeningBalances'
 import { useReceipts } from '@/hooks/useReceipts'
+import { usePoPaymentLinks } from '@/hooks/useProcurement'
 import type { ReceiptInput, TxType } from '@/types'
 
 type FinanceDataContextValue = ReturnType<typeof useFinanceDataStore>
@@ -17,6 +18,7 @@ function useFinanceDataStore() {
   const cat = useCategories(activeWsId)
   const open = useOpeningBalances(activeWsId)
   const rec = useReceipts(activeWsId, isBusiness)
+  const poLinks = usePoPaymentLinks(activeWsId, isBusiness)
 
   // Transaksi & kategori aktif (mengecualikan yang voided / archived)
   const activeTransactions = useMemo(
@@ -51,13 +53,20 @@ function useFinanceDataStore() {
       cat.reload(),
       open.reload(),
       rec.reload(),
+      poLinks.reload(),
     ])
   }
 
-  // Pembungkus aksi agar perubahan berantai langsung menyegarkan daftar nota & transaksi
+  const reloadTransactions = async () => {
+    await Promise.all([tx.reload(), poLinks.reload()])
+  }
+
+  // Pembungkus aksi agar perubahan berantai langsung menyegarkan daftar nota, pembayaran PO & transaksi
   const voidTransaction = async (id: string, reason: string) => {
     const err = await tx.voidTransaction(id, reason)
-    if (!err && isBusiness) await rec.reload()
+    if (!err && isBusiness) {
+      await Promise.all([rec.reload(), poLinks.reload()])
+    }
     return err
   }
 
@@ -98,7 +107,7 @@ function useFinanceDataStore() {
     activeTransactions,
     txLoading: tx.loading,
     txError: tx.error,
-    reloadTransactions: tx.reload,
+    reloadTransactions,
     addTransaction: tx.addTransaction,
     addTransactionWithId: tx.addTransactionWithId,
     updateTransaction: tx.updateTransaction,
@@ -121,11 +130,12 @@ function useFinanceDataStore() {
     openingError: open.error,
     setOverride: open.setOverride,
 
-    // Receipts
+    // Receipts & PO payment links
     receipts: rec.receipts,
     receiptsLoading: rec.loading,
     receiptsError: rec.error,
     reloadReceipts: rec.reload,
+    poByTxId: poLinks.poByTxId,
     createReceipt,
     markReceiptPaid,
     voidReceipt,

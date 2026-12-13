@@ -8,6 +8,8 @@ import type {
   Category,
   CategoryInput,
   DocType,
+  GoodsReceipt,
+  GoodsReceiptInput,
   PaymentMethod,
   PrApprovalStatus,
   ProcItem,
@@ -25,6 +27,11 @@ import type {
   TransactionInput,
   Vendor,
   VendorInput,
+  VendorInvoice,
+  VendorInvoiceInput,
+  VendorInvoiceResolution,
+  VendorPayment,
+  VendorPaymentInput,
   VendorPrice,
   VendorPriceInput,
   Workspace,
@@ -36,9 +43,16 @@ import { calculateReceiptTotals, nextDemoReceiptNumber } from '@/utils/receipt'
 import {
   DEFAULT_PO_NUMBER_FORMAT,
   calcQuoteTotal,
+  canClosePoShort,
+  canRecordVendorInvoice,
+  canVoidGrn,
+  evaluateVendorInvoiceMatch,
+  getPoReceivedQty,
   hasChosenQuoteChanged,
+  isPoReceiveDone,
   nextDemoProcNumber,
   nextPoNumber,
+  validateGrnInput,
   validatePoNumberFormat,
 } from '@/utils/procurement'
 import seed from '@/data/demo-seed.json'
@@ -409,6 +423,9 @@ interface DemoProcurementState {
   prs: PurchaseRequest[]
   quotes: Quote[]
   pos: PurchaseOrder[]
+  grns: GoodsReceipt[]
+  vendorInvoices: VendorInvoice[]
+  vendorPayments: VendorPayment[]
 }
 
 function initialDemoProcurement(): DemoProcurementState {
@@ -798,6 +815,9 @@ function initialDemoProcurement(): DemoProcurementState {
       eta_date: '2026-12-09',
       ship_to: 'Gudang Utama CV Tani Makmur, Jl. Raya Persawahan No. 18, Subang',
       receive_terms: 'Uji nyala pompa & baterai saat serah terima',
+      closed_short: false,
+      close_reason: null,
+      closed_at: null,
       voided_at: null,
       void_reason: null,
       created_at: '2026-12-06T08:00:00.000Z',
@@ -824,6 +844,9 @@ function initialDemoProcurement(): DemoProcurementState {
       eta_date: '2026-12-08',
       ship_to: 'Gudang Utama CV Tani Makmur, Jl. Raya Persawahan No. 18, Subang',
       receive_terms: 'Periksa keutuhan karung saat bongkar; kemasan rusak dikembalikan',
+      closed_short: true,
+      close_reason: '1 sak robek dikembalikan dan tidak dikirim ulang',
+      closed_at: '2026-12-08T10:00:00.000Z',
       voided_at: null,
       void_reason: null,
       created_at: '2026-12-05T08:00:00.000Z',
@@ -850,6 +873,9 @@ function initialDemoProcurement(): DemoProcurementState {
       eta_date: '2026-12-02',
       ship_to: 'Gudang Utama CV Tani Makmur, Jl. Raya Persawahan No. 18, Subang',
       receive_terms: 'Segel tutup botol harus utuh',
+      closed_short: false,
+      close_reason: null,
+      closed_at: null,
       voided_at: null,
       void_reason: null,
       created_at: '2026-11-29T08:00:00.000Z',
@@ -857,7 +883,146 @@ function initialDemoProcurement(): DemoProcurementState {
     },
   ]
 
-  return { vendors, items, vendorPrices, stockLedger, prs, quotes, pos }
+  const grns: GoodsReceipt[] = [
+    {
+      id: 'GRN-2026-015',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      number: 'GRN-2026-015',
+      po_id: 'PO-2026-015',
+      date: '2026-12-08',
+      qty_received: 4,
+      qty_rejected: 0,
+      note: 'Lengkap normal',
+      voided_at: null,
+      void_reason: null,
+      created_at: '2026-12-08T09:00:00.000Z',
+      updated_at: '2026-12-08T09:00:00.000Z',
+    },
+    {
+      id: 'GRN-2026-014',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      number: 'GRN-2026-014',
+      po_id: 'PO-2026-014',
+      date: '2026-12-07',
+      qty_received: 9,
+      qty_rejected: 1,
+      note: '1 sak robek dikembalikan',
+      voided_at: null,
+      void_reason: null,
+      created_at: '2026-12-07T09:00:00.000Z',
+      updated_at: '2026-12-07T09:00:00.000Z',
+    },
+    {
+      id: 'GRN-2026-013',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      number: 'GRN-2026-013',
+      po_id: 'PO-2026-013',
+      date: '2026-12-01',
+      qty_received: 8,
+      qty_rejected: 0,
+      note: 'Segel utuh',
+      voided_at: null,
+      void_reason: null,
+      created_at: '2026-12-01T09:00:00.000Z',
+      updated_at: '2026-12-01T09:00:00.000Z',
+    },
+  ]
+
+  const vendorInvoices: VendorInvoice[] = [
+    {
+      id: 'VINV-2026-015',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      po_id: 'PO-2026-015',
+      invoice_number: 'INV-BS/26/12/041',
+      date: '2026-12-10',
+      qty_billed: 4,
+      unit_price: 520000,
+      shipping: 0,
+      total_amount: 2080000,
+      resolution: 'none',
+      resolution_reason: null,
+      resolved_at: null,
+      voided_at: null,
+      void_reason: null,
+      created_at: '2026-12-10T09:00:00.000Z',
+      updated_at: '2026-12-10T09:00:00.000Z',
+    },
+    {
+      id: 'VINV-2026-014',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      po_id: 'PO-2026-014',
+      invoice_number: 'INV-AMN/26/12/088',
+      date: '2026-12-09',
+      qty_billed: 9,
+      unit_price: 285000,
+      shipping: 0,
+      total_amount: 2565000,
+      resolution: 'none',
+      resolution_reason: null,
+      resolved_at: null,
+      voided_at: null,
+      void_reason: null,
+      created_at: '2026-12-09T09:00:00.000Z',
+      updated_at: '2026-12-09T09:00:00.000Z',
+    },
+    {
+      id: 'VINV-2026-013',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      po_id: 'PO-2026-013',
+      invoice_number: 'INV-SJ/26/12/019',
+      date: '2026-12-03',
+      qty_billed: 8,
+      unit_price: 115000,
+      shipping: 0,
+      total_amount: 920000,
+      resolution: 'none',
+      resolution_reason: null,
+      resolved_at: null,
+      voided_at: null,
+      void_reason: null,
+      created_at: '2026-12-03T09:00:00.000Z',
+      updated_at: '2026-12-03T09:00:00.000Z',
+    },
+  ]
+
+  const vendorPayments: VendorPayment[] = [
+    {
+      id: 'PAY-2026-014',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      number: 'PAY-2026-014',
+      po_id: 'PO-2026-014',
+      vendor_invoice_id: 'VINV-2026-014',
+      transaction_id: 'btx-2',
+      date: '2026-12-10',
+      amount: 2565000,
+      payment_method: 'transfer',
+      note: null,
+      voided_at: null,
+      void_reason: null,
+      created_at: '2026-12-10T10:00:00.000Z',
+      updated_at: '2026-12-10T10:00:00.000Z',
+    },
+  ]
+
+  return {
+    vendors,
+    items,
+    vendorPrices,
+    stockLedger,
+    prs,
+    quotes,
+    pos,
+    grns,
+    vendorInvoices,
+    vendorPayments,
+  }
 }
 
 // ---------- In-memory reactive store ----------
@@ -1085,6 +1250,20 @@ export function demoVoidTransaction(id: string, reason: string): void {
         }
       : r,
   )
+  // Aturan 6.10: batal transaksi pembayaran PO membuat PO kembali siap dibayar
+  procurement = {
+    ...procurement,
+    vendorPayments: procurement.vendorPayments.map((p) =>
+      p.transaction_id === id && !p.voided_at
+        ? {
+            ...p,
+            voided_at: nowIso,
+            void_reason: `Transaksi dibatalkan: ${clean}`,
+            updated_at: nowIso,
+          }
+        : p,
+    ),
+  }
   emit()
 }
 
@@ -1356,6 +1535,9 @@ export function getDemoProcurement(workspaceId: string): DemoProcurementState {
       prs: [],
       quotes: [],
       pos: [],
+      grns: [],
+      vendorInvoices: [],
+      vendorPayments: [],
     }
   }
   return {
@@ -1369,6 +1551,9 @@ export function getDemoProcurement(workspaceId: string): DemoProcurementState {
     prs: [...procurement.prs],
     quotes: [...procurement.quotes],
     pos: [...procurement.pos],
+    grns: [...procurement.grns],
+    vendorInvoices: [...procurement.vendorInvoices],
+    vendorPayments: [...procurement.vendorPayments],
   }
 }
 
@@ -1917,6 +2102,23 @@ export function demoVoidPr(prId: string, reason: string): void {
 export function demoVoidPo(poId: string, reason: string): void {
   const clean = reason.trim()
   if (!clean) throw new Error('Alasan pembatalan wajib diisi.')
+  if (procurement.grns.some((g) => g.po_id === poId && !g.voided_at)) {
+    throw new Error(
+      'Batalkan penerimaan barang terlebih dahulu sebelum membatalkan PO.',
+    )
+  }
+  if (
+    procurement.vendorInvoices.some((v) => v.po_id === poId && !v.voided_at)
+  ) {
+    throw new Error('PO sudah memiliki tagihan aktif.')
+  }
+  if (
+    procurement.vendorPayments.some((p) => p.po_id === poId && !p.voided_at)
+  ) {
+    throw new Error(
+      'Batalkan pembayaran terlebih dahulu sebelum membatalkan PO.',
+    )
+  }
   const nowIso = new Date().toISOString()
   procurement = {
     ...procurement,
@@ -1924,6 +2126,451 @@ export function demoVoidPo(poId: string, reason: string): void {
       po.id === poId && !po.voided_at
         ? { ...po, voided_at: nowIso, void_reason: clean, updated_at: nowIso }
         : po,
+    ),
+  }
+  emit()
+}
+
+export function demoCreateGrn(poId: string, input: GoodsReceiptInput): string {
+  const po = procurement.pos.find((p) => p.id === poId)
+  if (!po) throw new Error('Pesanan tidak ditemukan.')
+
+  const check = validateGrnInput(
+    po,
+    procurement.grns,
+    procurement.vendorPayments,
+    input,
+  )
+  if (!check.valid) {
+    throw new Error(check.error ?? 'Data penerimaan tidak valid.')
+  }
+
+  const recv = Math.round((Number(input.qty_received) || 0) * 100) / 100
+  const rej = Math.round((Number(input.qty_rejected) || 0) * 100) / 100
+  const cleanDate = input.date.trim()
+  const number = nextDemoProcNumber(
+    procurement.grns.map((g) => g.number),
+    'GRN',
+    cleanDate,
+  )
+  const nowIso = new Date().toISOString()
+  const id = uid()
+  const created: GoodsReceipt = {
+    id,
+    workspace_id: po.workspace_id,
+    user_id: 'demo-user',
+    number,
+    po_id: po.id,
+    date: cleanDate,
+    qty_received: recv,
+    qty_rejected: rej,
+    note: input.note?.trim() || null,
+    voided_at: null,
+    void_reason: null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  }
+
+  let itemsNext = procurement.items
+  let ledgerNext = procurement.stockLedger
+  if (recv > 0) {
+    const item = procurement.items.find(
+      (it) => it.id === po.item_id && it.workspace_id === po.workspace_id,
+    )
+    if (item) {
+      const before = Number(item.stock)
+      const after = Math.round((before + recv) * 100) / 100
+      itemsNext = procurement.items.map((it) =>
+        it.id === item.id ? { ...it, stock: after, updated_at: nowIso } : it,
+      )
+      ledgerNext = [
+        ...procurement.stockLedger,
+        {
+          id: uid(),
+          workspace_id: po.workspace_id,
+          item_id: item.id,
+          date: cleanDate,
+          delta: recv,
+          stock_before: before,
+          stock_after: after,
+          ref_type: 'grn',
+          ref_code: number,
+          note: `Penerimaan ${po.number}`,
+          created_at: nowIso,
+        },
+      ]
+    }
+  }
+
+  procurement = {
+    ...procurement,
+    grns: [created, ...procurement.grns],
+    items: itemsNext,
+    stockLedger: ledgerNext,
+  }
+  emit()
+  return id
+}
+
+export function demoVoidGrn(grnId: string, reason: string): void {
+  const clean = reason.trim()
+  if (!clean) throw new Error('Alasan pembatalan wajib diisi.')
+  const grn = procurement.grns.find((g) => g.id === grnId)
+  if (!grn) throw new Error('Penerimaan tidak ditemukan.')
+  if (grn.voided_at) return
+
+  const po = procurement.pos.find((p) => p.id === grn.po_id)
+  if (!po) throw new Error('Pesanan tidak ditemukan.')
+
+  const check = canVoidGrn(po, procurement.vendorPayments)
+  if (!check.allowed) {
+    throw new Error(check.error ?? 'Penerimaan tidak dapat dibatalkan.')
+  }
+
+  const nowIso = new Date().toISOString()
+  let itemsNext = procurement.items
+  let ledgerNext = procurement.stockLedger
+  if (grn.qty_received > 0) {
+    const item = procurement.items.find(
+      (it) => it.id === po.item_id && it.workspace_id === po.workspace_id,
+    )
+    if (item) {
+      const before = Number(item.stock)
+      const after = Math.max(
+        0,
+        Math.round((before - Number(grn.qty_received)) * 100) / 100,
+      )
+      const delta = Math.round((after - before) * 100) / 100
+      itemsNext = procurement.items.map((it) =>
+        it.id === item.id ? { ...it, stock: after, updated_at: nowIso } : it,
+      )
+      ledgerNext = [
+        ...procurement.stockLedger,
+        {
+          id: uid(),
+          workspace_id: po.workspace_id,
+          item_id: item.id,
+          date: todayISO(),
+          delta,
+          stock_before: before,
+          stock_after: after,
+          ref_type: 'grn_void',
+          ref_code: grn.number,
+          note: `Batal ${grn.number}: ${clean}`,
+          created_at: nowIso,
+        },
+      ]
+    }
+  }
+
+  procurement = {
+    ...procurement,
+    grns: procurement.grns.map((g) =>
+      g.id === grnId
+        ? { ...g, voided_at: nowIso, void_reason: clean, updated_at: nowIso }
+        : g,
+    ),
+    items: itemsNext,
+    stockLedger: ledgerNext,
+  }
+  emit()
+}
+
+export function demoClosePoShort(poId: string, reason: string): void {
+  const clean = reason.trim()
+  if (!clean) throw new Error('Alasan tutup sisa wajib diisi.')
+  const po = procurement.pos.find((p) => p.id === poId)
+  if (!po) throw new Error('Pesanan tidak ditemukan.')
+  if (po.closed_short) return
+
+  const check = canClosePoShort(po, procurement.grns)
+  if (!check.allowed) {
+    throw new Error(check.error ?? 'Tidak dapat menutup sisa PO.')
+  }
+
+  const nowIso = new Date().toISOString()
+  procurement = {
+    ...procurement,
+    pos: procurement.pos.map((p) =>
+      p.id === poId
+        ? {
+            ...p,
+            closed_short: true,
+            close_reason: clean,
+            closed_at: nowIso,
+            updated_at: nowIso,
+          }
+        : p,
+    ),
+  }
+  emit()
+}
+
+export function demoSaveVendorInvoice(
+  poId: string,
+  input: VendorInvoiceInput,
+): string {
+  const po = procurement.pos.find((p) => p.id === poId)
+  if (!po) throw new Error('Pesanan tidak ditemukan.')
+  const activePayment =
+    procurement.vendorPayments.find((p) => p.po_id === poId && !p.voided_at) ??
+    null
+  const existingInv =
+    procurement.vendorInvoices.find((v) => v.po_id === poId && !v.voided_at) ??
+    null
+
+  const gate = canRecordVendorInvoice(
+    po,
+    procurement.grns,
+    existingInv,
+    activePayment,
+  )
+  if (!gate.allowed) {
+    throw new Error(gate.error ?? 'Tagihan belum dapat dicatat.')
+  }
+
+  const invNo = input.invoice_number.trim()
+  if (!invNo) throw new Error('Nomor tagihan vendor wajib diisi.')
+  const cleanDate = input.date.trim()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    throw new Error('Tanggal tagihan wajib diisi.')
+  }
+  const qty = Math.round((Number(input.qty_billed) || 0) * 100) / 100
+  if (!Number.isFinite(qty) || qty <= 0) {
+    throw new Error('Jumlah ditagih harus lebih dari 0.')
+  }
+  const price = Math.round(Number(input.unit_price) || 0)
+  if (!Number.isFinite(price) || price <= 0) {
+    throw new Error('Harga satuan tagihan harus lebih dari 0.')
+  }
+  const ship = Math.max(0, Math.round(Number(input.shipping) || 0))
+  const total = calcQuoteTotal(qty, price, ship)
+  const nowIso = new Date().toISOString()
+
+  if (existingInv) {
+    procurement = {
+      ...procurement,
+      vendorInvoices: procurement.vendorInvoices.map((v) =>
+        v.id === existingInv.id
+          ? {
+              ...v,
+              invoice_number: invNo,
+              date: cleanDate,
+              qty_billed: qty,
+              unit_price: price,
+              shipping: ship,
+              total_amount: total,
+              resolution: 'none',
+              resolution_reason: null,
+              resolved_at: null,
+              updated_at: nowIso,
+            }
+          : v,
+      ),
+    }
+    emit()
+    return existingInv.id
+  }
+
+  const id = uid()
+  const created: VendorInvoice = {
+    id,
+    workspace_id: po.workspace_id,
+    user_id: 'demo-user',
+    po_id: po.id,
+    invoice_number: invNo,
+    date: cleanDate,
+    qty_billed: qty,
+    unit_price: price,
+    shipping: ship,
+    total_amount: total,
+    resolution: 'none',
+    resolution_reason: null,
+    resolved_at: null,
+    voided_at: null,
+    void_reason: null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  }
+  procurement = {
+    ...procurement,
+    vendorInvoices: [created, ...procurement.vendorInvoices],
+  }
+  emit()
+  return id
+}
+
+export function demoResolveVendorInvoice(
+  invoiceId: string,
+  resolution: Extract<
+    VendorInvoiceResolution,
+    'revision_requested' | 'approved_variance'
+  >,
+  reason: string,
+): void {
+  const clean = reason.trim()
+  if (!clean) throw new Error('Alasan keputusan selisih wajib diisi.')
+  const inv = procurement.vendorInvoices.find(
+    (v) => v.id === invoiceId && !v.voided_at,
+  )
+  if (!inv) throw new Error('Tagihan vendor tidak ditemukan.')
+  if (
+    procurement.vendorPayments.some(
+      (p) => p.po_id === inv.po_id && !p.voided_at,
+    )
+  ) {
+    throw new Error('Tagihan sudah dibayar.')
+  }
+  const nowIso = new Date().toISOString()
+  procurement = {
+    ...procurement,
+    vendorInvoices: procurement.vendorInvoices.map((v) =>
+      v.id === invoiceId
+        ? {
+            ...v,
+            resolution,
+            resolution_reason: clean,
+            resolved_at: nowIso,
+            updated_at: nowIso,
+          }
+        : v,
+    ),
+  }
+  emit()
+}
+
+function findExpenseCategoryId(workspaceId: string, itemId: string): string | null {
+  const item = procurement.items.find(
+    (it) => it.id === itemId && it.workspace_id === workspaceId,
+  )
+  if (item?.expense_category_id) {
+    const linked = categories.find(
+      (c) =>
+        c.id === item.expense_category_id &&
+        (c.workspace_id ?? DEMO_PERSONAL_WS_ID) === workspaceId &&
+        c.type === 'expense' &&
+        !c.archived_at,
+    )
+    if (linked) return linked.id
+  }
+  const fallback = categories.find(
+    (c) =>
+      (c.workspace_id ?? DEMO_PERSONAL_WS_ID) === workspaceId &&
+      c.type === 'expense' &&
+      !c.archived_at,
+  )
+  return fallback?.id ?? null
+}
+
+export function demoPayVendorInvoice(
+  poId: string,
+  input: VendorPaymentInput,
+): string {
+  const po = procurement.pos.find((p) => p.id === poId)
+  if (!po || po.voided_at) throw new Error('Pesanan tidak ditemukan.')
+
+  // Idempoten: klik dua kali tidak menghasilkan pembayaran/transaksi ganda
+  const existingPay = procurement.vendorPayments.find(
+    (p) => p.po_id === poId && !p.voided_at,
+  )
+  if (existingPay) {
+    if (!existingPay.transaction_id) return existingPay.id
+    const txActive = transactions.some(
+      (t) => t.id === existingPay.transaction_id && !t.voided_at,
+    )
+    if (txActive) return existingPay.id
+  }
+
+  const cleanDate = input.date.trim()
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
+    throw new Error('Tanggal pembayaran wajib diisi.')
+  }
+  const grnQty = getPoReceivedQty(po.id, procurement.grns)
+  if (grnQty <= 0 || !isPoReceiveDone(po, procurement.grns)) {
+    throw new Error('Penerimaan barang belum selesai.')
+  }
+  const inv = procurement.vendorInvoices.find(
+    (v) => v.po_id === po.id && !v.voided_at,
+  )
+  if (!inv) throw new Error('Tagihan vendor belum dicatat.')
+
+  const match = evaluateVendorInvoiceMatch(po, grnQty, inv)
+  if (!match.matchOk) {
+    throw new Error('Tagihan belum cocok atau masih menunggu revisi.')
+  }
+
+  const number = nextDemoProcNumber(
+    procurement.vendorPayments.map((p) => p.number),
+    'PAY',
+    cleanDate,
+  )
+  const extraNote = input.note?.trim() || null
+  const txNote = `Pembayaran ${po.number} (${inv.qty_billed} ${po.unit} ${po.item_name})${extraNote ? ` · ${extraNote}` : ''}`
+  const txId = demoAddTransaction(
+    {
+      type: 'expense',
+      amount: match.payableAmount,
+      category_id: findExpenseCategoryId(po.workspace_id, po.item_id),
+      note: txNote,
+      date: cleanDate,
+      counterparty: po.vendor_name,
+      payment_method: input.payment_method,
+    },
+    po.workspace_id,
+  )
+
+  const nowIso = new Date().toISOString()
+  const payId = uid()
+  const created: VendorPayment = {
+    id: payId,
+    workspace_id: po.workspace_id,
+    user_id: 'demo-user',
+    number,
+    po_id: po.id,
+    vendor_invoice_id: inv.id,
+    transaction_id: txId,
+    date: cleanDate,
+    amount: match.payableAmount,
+    payment_method: input.payment_method,
+    note: extraNote,
+    voided_at: null,
+    void_reason: null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  }
+  procurement = {
+    ...procurement,
+    vendorPayments: [created, ...procurement.vendorPayments],
+  }
+  emit()
+  return payId
+}
+
+export function demoVoidVendorPayment(paymentId: string, reason: string): void {
+  const clean = reason.trim()
+  if (!clean) throw new Error('Alasan pembatalan wajib diisi.')
+  const pay = procurement.vendorPayments.find((p) => p.id === paymentId)
+  if (!pay) throw new Error('Pembayaran tidak ditemukan.')
+  if (pay.voided_at) return
+
+  const nowIso = new Date().toISOString()
+  if (pay.transaction_id) {
+    transactions = transactions.map((t) =>
+      t.id === pay.transaction_id && !t.voided_at
+        ? {
+            ...t,
+            voided_at: nowIso,
+            void_reason: `Pembayaran ${pay.number} dibatalkan: ${clean}`,
+          }
+        : t,
+    )
+  }
+  procurement = {
+    ...procurement,
+    vendorPayments: procurement.vendorPayments.map((p) =>
+      p.id === paymentId
+        ? { ...p, voided_at: nowIso, void_reason: clean, updated_at: nowIso }
+        : p,
     ),
   }
   emit()

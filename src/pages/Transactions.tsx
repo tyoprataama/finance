@@ -119,7 +119,7 @@ function TransactionRowButton({
       variant="ghost"
       onClick={() => onEdit(t)}
       aria-label="Edit transaksi"
-      className={`h-auto w-full items-start justify-start gap-3 rounded-none px-4 py-3 text-left font-normal ${
+      className={`h-auto w-full items-start justify-start gap-3 rounded-none px-4 py-3 text-left font-normal whitespace-normal ${
         voided ? 'opacity-60' : ''
       }`}
     >
@@ -137,9 +137,9 @@ function TransactionRowButton({
         )}
       </span>
 
-      <div className="min-w-0 flex-1">
+      <div className="min-w-0 flex-1 overflow-hidden">
         <p
-          className={`break-words text-sm font-medium text-foreground ${
+          className={`break-words text-sm font-medium leading-snug text-foreground ${
             voided ? 'line-through' : ''
           }`}
         >
@@ -166,7 +166,7 @@ function TransactionRowButton({
           )}
         </div>
         {voided && t.void_reason && (
-          <p className="mt-0.5 text-xs text-muted-foreground">
+          <p className="mt-0.5 break-words text-xs leading-snug text-muted-foreground">
             Alasan: {t.void_reason}
           </p>
         )}
@@ -193,6 +193,7 @@ export default function TransactionsPage() {
     activeCategories,
     overrides,
     receipts,
+    poByTxId,
     isBusiness,
     noteSuggestions,
     loading,
@@ -437,6 +438,11 @@ export default function TransactionsPage() {
     return found?.number ?? null
   }, [editing, receipts])
 
+  const linkedPoNumber = useMemo(() => {
+    if (!editing) return null
+    return poByTxId[editing.id] ?? null
+  }, [editing, poByTxId])
+
   function goPrev() {
     setPage(1)
     if (month === 0) {
@@ -470,6 +476,7 @@ export default function TransactionsPage() {
   async function handleVoidEditing(reason: string) {
     if (!editing) return
     const hadLinked = linkedReceiptNumber
+    const hadPo = linkedPoNumber
     const err = await voidTransaction(editing.id, reason)
     if (err) {
       toast.error(err)
@@ -479,7 +486,9 @@ export default function TransactionsPage() {
     toast.success(
       hadLinked
         ? `Transaksi dibatalkan; nota ${hadLinked} kembali Belum lunas.`
-        : 'Transaksi dibatalkan.',
+        : hadPo
+          ? `Transaksi dibatalkan; ${hadPo} kembali siap dibayar.`
+          : 'Transaksi dibatalkan.',
     )
   }
 
@@ -1105,6 +1114,7 @@ export default function TransactionsPage() {
             defaultDate={defaultDate}
             isBusiness={isBusiness}
             linkedReceiptNumber={linkedReceiptNumber}
+            linkedPoNumber={linkedPoNumber}
             noteSuggestions={noteSuggestions}
             onSubmit={(input) =>
               editing

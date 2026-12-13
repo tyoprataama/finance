@@ -1,6 +1,7 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
 import {
+  AlertTriangle,
   Ban,
   CheckCircle2,
   Loader2,
@@ -12,6 +13,7 @@ import { toast } from 'sonner'
 import { useFinanceData } from '@/context/FinanceDataContext'
 import { useProcurement } from '@/hooks/useProcurement'
 import type {
+  PaymentMethod,
   ProcurementStage,
   PurchaseOrder,
   PurchaseRequest,
@@ -27,18 +29,24 @@ import {
   shiftDateISO,
   todayISO,
 } from '@/utils/format'
-import { parseQtyInput } from '@/utils/receipt'
+import { formatPaymentMethod, parseQtyInput } from '@/utils/receipt'
 import {
   buildQuoteComparisonRows,
   buildStageRows,
   calcQuoteTotal,
+  canClosePoShort,
+  canRecordVendorInvoice,
   countTabNeedsAction,
   evaluateQuoteRow,
+  evaluateVendorInvoiceMatch,
   getMinQuoteTotal,
+  getPoReceivedQty,
   getProcurementCase,
   hasChosenQuoteChanged,
   needsAction,
   nextPoNumber,
+  parseNonNegativeQtyInput,
+  validateGrnInput,
   validateQuoteSelection,
   type StageActionKind,
   type StageStatus,
@@ -100,6 +108,25 @@ interface RfqDraft {
   >
 }
 
+type ReasonActionKind =
+  | 'pr'
+  | 'po'
+  | 'grn'
+  | 'payment'
+  | 'close-po'
+  | 'inv-rev'
+  | 'inv-allow'
+
+interface ReasonModalState {
+  kind: ReasonActionKind
+  id: string
+  title: string
+  description: string
+  submitLabel: string
+  destructive: boolean
+  placeholder: string
+}
+
 function statusBadgeClass(st: StageStatus): string {
   if (st === 'Selesai') {
     return 'border-transparent bg-income-muted text-income-foreground'
@@ -114,7 +141,8 @@ function statusBadgeClass(st: StageStatus): string {
 }
 
 export default function ProcurementPage() {
-  const { activeWorkspace, isBusiness } = useFinanceData()
+  const { activeWorkspace, isBusiness, categories, reloadTransactions } =
+    useFinanceData()
   const {
     vendors,
     items,
@@ -122,6 +150,10 @@ export default function ProcurementPage() {
     prs,
     quotes,
     pos,
+    grns,
+    vendorInvoices,
+    vendorPayments,
+    execSchemaMissing,
     loading,
     error,
     reload,
@@ -131,6 +163,13 @@ export default function ProcurementPage() {
     issuePo,
     voidPr,
     voidPo,
+    createGrn,
+    voidGrn,
+    closePoShort,
+    saveVendorInvoice,
+    resolveVendorInvoice,
+    payVendorInvoice,
+    voidVendorPayment,
   } = useProcurement(activeWorkspace?.id, isBusiness)
 
   const [tab, setTab] = useState<ProcurementStage>(1)
@@ -170,15 +209,40 @@ export default function ProcurementPage() {
   const [casePrId, setCasePrId] = useState<string | null>(null)
   const [decidingPr, setDecidingPr] = useState(false)
 
-  // Modal Batalkan (PR atau PO) wajib alasan
-  const [voidTarget, setVoidTarget] = useState<{
-    kind: 'pr' | 'po'
-    id: string
-    label: string
-  } | null>(null)
-  const [voidReason, setVoidReason] = useState('')
-  const [voidErr, setVoidErr] = useState<string | null>(null)
-  const [voiding, setVoiding] = useState(false)
+  // Modal Catat Penerimaan (GRN)
+  const [grnPoId, setGrnPoId] = useState<string | null>(null)
+  const [grnRecvRaw, setGrnRecvRaw] = useState('')
+  const [grnRejRaw, setGrnRejRaw] = useState('0')
+  const [grnDate, setGrnDate] = useState(todayISO())
+  const [grnNote, setGrnNote] = useState('')
+  const [grnErr, setGrnErr] = useState<string | null>(null)
+  const [savingGrn, setSavingGrn] = useState(false)
+
+  // Modal Catat Tagihan Vendor (kosong saat dibuka)
+  const [vinvPoId, setVinvPoId] = useState<string | null>(null)
+  const [vinvNo, setVinvNo] = useState('')
+  const [vinvDate, setVinvDate] = useState(todayISO())
+  const [vinvQtyRaw, setVinvQtyRaw] = useState('')
+  const [vinvPriceRaw, setVinvPriceRaw] = useState('')
+  const [vinvShipRaw, setVinvShipRaw] = useState('')
+  const [vinvErr, setVinvErr] = useState<string | null>(null)
+  const [savingVinv, setSavingVinv] = useState(false)
+
+  // Modal Bayar Tagihan Vendor
+  const [payPrId, setPayPrId] = useState<string | null>(null)
+  const [payMethod, setPayMethod] = useState<PaymentMethod>('transfer')
+  const [payDate, setPayDate] = useState(todayISO())
+  const [payNote, setPayNote] = useState('')
+  const [payErr, setPayErr] = useState<string | null>(null)
+  const [paying, setPaying] = useState(false)
+
+  // Modal Alasan (Batalkan PR/PO/GRN/Pembayaran, Tutup Sisa, Minta Revisi, Setujui Selisih)
+  const [reasonTarget, setReasonTarget] = useState<ReasonModalState | null>(
+    null,
+  )
+  const [reasonText, setReasonText] = useState('')
+  const [reasonErr, setReasonErr] = useState<string | null>(null)
+  const [submittingReason, setSubmittingReason] = useState(false)
 
   // Modal Pratinjau Cetak (PO atau Lembar Persetujuan)
   const [printPreview, setPrintPreview] = useState<
@@ -211,30 +275,141 @@ export default function ProcurementPage() {
   }, [prs])
 
   const stages = useMemo(
-    () => buildStageRows(prs, quotes, pos, items),
-    [prs, quotes, pos, items],
+    () =>
+      buildStageRows(
+        prs,
+        quotes,
+        pos,
+        items,
+        grns,
+        vendorInvoices,
+        vendorPayments,
+      ),
+    [prs, quotes, pos, items, grns, vendorInvoices, vendorPayments],
   )
 
   const activeCase = useMemo(() => {
     if (!casePrId) return null
     const pr = prs.find((p) => p.id === casePrId)
     if (!pr) return null
-    return getProcurementCase(pr, quotes, pos)
-  }, [casePrId, prs, quotes, pos])
+    return getProcurementCase(
+      pr,
+      quotes,
+      pos,
+      grns,
+      vendorInvoices,
+      vendorPayments,
+    )
+  }, [casePrId, prs, quotes, pos, grns, vendorInvoices, vendorPayments])
 
   const poCase = useMemo(() => {
     if (!poTargetPrId) return null
     const pr = prs.find((p) => p.id === poTargetPrId)
     if (!pr) return null
-    return getProcurementCase(pr, quotes, pos)
-  }, [poTargetPrId, prs, quotes, pos])
+    return getProcurementCase(
+      pr,
+      quotes,
+      pos,
+      grns,
+      vendorInvoices,
+      vendorPayments,
+    )
+  }, [poTargetPrId, prs, quotes, pos, grns, vendorInvoices, vendorPayments])
 
   const previewApprovalCase = useMemo(() => {
     if (printPreview?.kind !== 'approval') return null
     const pr = prs.find((p) => p.id === printPreview.prId)
     if (!pr) return null
-    return getProcurementCase(pr, quotes, pos)
-  }, [printPreview, prs, quotes, pos])
+    return getProcurementCase(
+      pr,
+      quotes,
+      pos,
+      grns,
+      vendorInvoices,
+      vendorPayments,
+    )
+  }, [printPreview, prs, quotes, pos, grns, vendorInvoices, vendorPayments])
+
+  const grnContext = useMemo(() => {
+    if (!grnPoId) return null
+    const po = pos.find((p) => p.id === grnPoId)
+    if (!po) return null
+    const received = getPoReceivedQty(po.id, grns)
+    const remaining = Math.max(
+      0,
+      Math.round((Number(po.qty_ordered) - received) * 100) / 100,
+    )
+    return { po, received, remaining }
+  }, [grnPoId, pos, grns])
+
+  const vinvContext = useMemo(() => {
+    if (!vinvPoId) return null
+    const po = pos.find((p) => p.id === vinvPoId)
+    if (!po) return null
+    const grnQty = getPoReceivedQty(po.id, grns)
+    const qtyParsed = parseQtyInput(vinvQtyRaw)
+    const priceParsed = vinvPriceRaw.trim()
+      ? parseNominalInput(vinvPriceRaw, false)
+      : { valid: false, value: 0, error: null }
+    const shipParsed = vinvShipRaw.trim()
+      ? parseNominalInput(vinvShipRaw, true)
+      : { valid: true, value: 0, error: null }
+    const billedTotal =
+      qtyParsed.valid && priceParsed.valid && shipParsed.valid
+        ? calcQuoteTotal(qtyParsed.value, priceParsed.value, shipParsed.value)
+        : null
+    const expectedGoods = Math.round(grnQty * Number(po.unit_price))
+    const poShipping = Math.round(Number(po.shipping) || 0)
+    const expectedTotal = expectedGoods + poShipping
+    const diff = billedTotal !== null ? billedTotal - expectedTotal : null
+    return {
+      po,
+      grnQty,
+      expectedGoods,
+      poShipping,
+      expectedTotal,
+      billedTotal,
+      diff,
+    }
+  }, [vinvPoId, pos, grns, vinvQtyRaw, vinvPriceRaw, vinvShipRaw])
+
+  const payContext = useMemo(() => {
+    if (!payPrId) return null
+    const pr = prs.find((p) => p.id === payPrId)
+    if (!pr) return null
+    const info = getProcurementCase(
+      pr,
+      quotes,
+      pos,
+      grns,
+      vendorInvoices,
+      vendorPayments,
+    )
+    if (!info.activePo || !info.vendorInvoice || !info.matchOk) return null
+    const item = items.find((it) => it.id === info.activePo!.item_id) ?? null
+    const linkedCat = item?.expense_category_id
+      ? categories.find((c) => c.id === item.expense_category_id && !c.archived_at)
+      : null
+    const fallbackCat = categories.find(
+      (c) => c.type === 'expense' && !c.archived_at,
+    )
+    return {
+      info,
+      po: info.activePo,
+      inv: info.vendorInvoice,
+      categoryName: linkedCat?.name ?? fallbackCat?.name ?? 'Pengeluaran',
+    }
+  }, [
+    payPrId,
+    prs,
+    quotes,
+    pos,
+    grns,
+    vendorInvoices,
+    vendorPayments,
+    items,
+    categories,
+  ])
 
   const rfqStats = useMemo(() => {
     if (!rfqDraft) {
@@ -573,28 +748,351 @@ export default function ProcurementPage() {
     toast.success('Pesanan Pembelian (PO) diterbitkan.')
   }
 
-  async function handleConfirmVoid(e: FormEvent) {
+  async function handleConfirmReason(e: FormEvent) {
     e.preventDefault()
-    if (!voidTarget) return
-    const clean = voidReason.trim()
+    if (!reasonTarget) return
+    const clean = reasonText.trim()
     if (!clean) {
-      setVoidErr('Alasan pembatalan wajib diisi.')
+      setReasonErr('Alasan wajib diisi.')
       return
     }
-    setVoiding(true)
-    const err =
-      voidTarget.kind === 'po'
-        ? await voidPo(voidTarget.id, clean)
-        : await voidPr(voidTarget.id, clean)
-    setVoiding(false)
+
+    setSubmittingReason(true)
+    let err: string | null = null
+    if (reasonTarget.kind === 'pr') {
+      err = await voidPr(reasonTarget.id, clean)
+    } else if (reasonTarget.kind === 'po') {
+      err = await voidPo(reasonTarget.id, clean)
+    } else if (reasonTarget.kind === 'grn') {
+      err = await voidGrn(reasonTarget.id, clean)
+    } else if (reasonTarget.kind === 'payment') {
+      err = await voidVendorPayment(reasonTarget.id, clean)
+      if (!err) await reloadTransactions()
+    } else if (reasonTarget.kind === 'close-po') {
+      err = await closePoShort(reasonTarget.id, clean)
+    } else if (reasonTarget.kind === 'inv-rev') {
+      err = await resolveVendorInvoice(
+        reasonTarget.id,
+        'revision_requested',
+        clean,
+      )
+    } else if (reasonTarget.kind === 'inv-allow') {
+      err = await resolveVendorInvoice(
+        reasonTarget.id,
+        'approved_variance',
+        clean,
+      )
+    }
+    setSubmittingReason(false)
+
     if (err) {
-      setVoidErr(err)
+      setReasonErr(err)
       return
     }
-    const lbl = voidTarget.label
-    setVoidTarget(null)
+
+    const doneKind = reasonTarget.kind
+    const doneId = reasonTarget.id
+    setReasonTarget(null)
     setCasePrId(null)
-    toast.success(`${lbl} dibatalkan.`)
+
+    if (doneKind === 'close-po') {
+      const hasInv = vendorInvoices.some(
+        (v) => v.po_id === doneId && !v.voided_at,
+      )
+      if (!hasInv) {
+        setBanner({
+          targetTab: 5,
+          message: 'Sisa PO ditutup. Siap catat tagihan vendor.',
+          label: 'Lanjut ke 5 Tagihan',
+        })
+      }
+      toast.success('Sisa pesanan ditutup.')
+    } else if (doneKind === 'inv-rev') {
+      toast.success('Tagihan ditahan menunggu revisi vendor.')
+    } else if (doneKind === 'inv-allow') {
+      setBanner({
+        targetTab: 6,
+        message: 'Selisih tagihan disetujui. Siap dibayar.',
+        label: 'Lanjut ke 6 Pembayaran',
+      })
+      toast.success('Selisih tagihan disetujui.')
+    } else if (doneKind === 'grn') {
+      toast.success('Penerimaan dibatalkan dan stok dikembalikan.')
+    } else if (doneKind === 'payment') {
+      toast.success('Pembayaran dibatalkan; tagihan kembali siap dibayar.')
+    } else {
+      toast.success('Dokumen dibatalkan.')
+    }
+  }
+
+  function openReasonDialog(opts: ReasonModalState) {
+    setReasonText('')
+    setReasonErr(null)
+    setReasonTarget(opts)
+  }
+
+  function openGrnModal(poId: string) {
+    const po = pos.find((p) => p.id === poId)
+    if (!po || po.voided_at) {
+      toast.error('Pesanan tidak aktif.')
+      return
+    }
+    if (po.closed_short) {
+      toast.info(`Sisa ${po.number} sudah ditutup.`)
+      return
+    }
+    if (vendorPayments.some((p) => p.po_id === po.id && !p.voided_at)) {
+      toast.error('Pesanan ini sudah dibayar.')
+      return
+    }
+    const already = getPoReceivedQty(po.id, grns)
+    const remaining = Math.max(
+      0,
+      Math.round((Number(po.qty_ordered) - already) * 100) / 100,
+    )
+    if (remaining <= 0) {
+      toast.info(`${po.number} sudah diterima lengkap.`)
+      return
+    }
+    setGrnPoId(po.id)
+    setGrnRecvRaw(String(remaining))
+    setGrnRejRaw('0')
+    setGrnDate(todayISO())
+    setGrnNote('')
+    setGrnErr(null)
+  }
+
+  async function handleSaveGrn(e: FormEvent) {
+    e.preventDefault()
+    if (!grnContext || savingGrn) return
+    setGrnErr(null)
+
+    const recvParsed = parseNonNegativeQtyInput(grnRecvRaw)
+    if (!recvParsed.valid) {
+      setGrnErr(recvParsed.error ?? 'Jumlah diterima tidak valid.')
+      return
+    }
+    const rejParsed = parseNonNegativeQtyInput(grnRejRaw)
+    if (!rejParsed.valid) {
+      setGrnErr(rejParsed.error ?? 'Jumlah ditolak tidak valid.')
+      return
+    }
+
+    const input = {
+      date: grnDate.trim(),
+      qty_received: recvParsed.value,
+      qty_rejected: rejParsed.value,
+      note: grnNote.trim() || null,
+    }
+    const check = validateGrnInput(
+      grnContext.po,
+      grns,
+      vendorPayments,
+      input,
+    )
+    if (!check.valid) {
+      setGrnErr(check.error ?? 'Data penerimaan belum lengkap.')
+      return
+    }
+
+    setSavingGrn(true)
+    const res = await createGrn(grnContext.po.id, input)
+    setSavingGrn(false)
+    if (res.error) {
+      setGrnErr(res.error)
+      return
+    }
+
+    const totalAfter = grnContext.received + input.qty_received
+    const poNum = grnContext.po.number
+    const qtyOrdered = Number(grnContext.po.qty_ordered)
+    setGrnPoId(null)
+    setCasePrId(null)
+    if (totalAfter >= qtyOrdered) {
+      setBanner({
+        targetTab: 5,
+        message: `${poNum} diterima lengkap (${qtyOrdered}/${qtyOrdered}).`,
+        label: 'Lanjut ke 5 Tagihan',
+      })
+    }
+    toast.success(`Penerimaan disimpan · Stok +${input.qty_received}.`)
+  }
+
+  function openClosePoShortModal(poId: string) {
+    const po = pos.find((p) => p.id === poId)
+    if (!po) return
+    const check = canClosePoShort(po, grns)
+    if (!check.allowed) {
+      toast.error(check.error ?? 'Sisa PO tidak dapat ditutup.')
+      return
+    }
+    openReasonDialog({
+      kind: 'close-po',
+      id: po.id,
+      title: `Tutup sisa ${po.number}`,
+      description: `${check.remaining} ${po.unit} tidak akan dikirim. Wajib isi alasan.`,
+      submitLabel: 'Tutup sisa',
+      destructive: false,
+      placeholder: 'mis. Stok vendor habis untuk sisa pengiriman',
+    })
+  }
+
+  function openVendorInvModal(poId: string) {
+    const po = pos.find((p) => p.id === poId)
+    if (!po || po.voided_at) {
+      toast.error('Pesanan tidak aktif.')
+      return
+    }
+    const existingInv =
+      vendorInvoices.find((v) => v.po_id === po.id && !v.voided_at) ?? null
+    const activePay =
+      vendorPayments.find((p) => p.po_id === po.id && !p.voided_at) ?? null
+    const gate = canRecordVendorInvoice(po, grns, existingInv, activePay)
+    if (!gate.allowed) {
+      toast.error(gate.error ?? 'Tagihan belum dapat dicatat.')
+      return
+    }
+
+    // Aturan mockup & bagian C: nomor, jumlah, harga, ongkir selalu KOSONG saat dibuka
+    setVinvPoId(po.id)
+    setVinvNo('')
+    setVinvDate(todayISO())
+    setVinvQtyRaw('')
+    setVinvPriceRaw('')
+    setVinvShipRaw('')
+    setVinvErr(null)
+  }
+
+  async function handleSaveVendorInvoice(e: FormEvent) {
+    e.preventDefault()
+    if (!vinvContext || savingVinv) return
+    setVinvErr(null)
+
+    const invNo = vinvNo.trim()
+    if (!invNo) {
+      setVinvErr('Nomor tagihan vendor wajib diisi.')
+      return
+    }
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(vinvDate.trim())) {
+      setVinvErr('Tanggal tagihan wajib diisi.')
+      return
+    }
+    const qtyParsed = parseQtyInput(vinvQtyRaw)
+    if (!qtyParsed.valid) {
+      setVinvErr(qtyParsed.error ?? 'Jumlah ditagih tidak valid.')
+      return
+    }
+    const priceParsed = parseNominalInput(vinvPriceRaw, false)
+    if (!priceParsed.valid) {
+      setVinvErr(priceParsed.error ?? 'Harga satuan tagihan tidak valid.')
+      return
+    }
+    const shipParsed = vinvShipRaw.trim()
+      ? parseNominalInput(vinvShipRaw, true)
+      : { valid: true, value: 0, error: null }
+    if (!shipParsed.valid) {
+      setVinvErr(shipParsed.error ?? 'Ongkir tagihan tidak valid.')
+      return
+    }
+
+    setSavingVinv(true)
+    const res = await saveVendorInvoice(vinvContext.po.id, {
+      invoice_number: invNo,
+      date: vinvDate.trim(),
+      qty_billed: qtyParsed.value,
+      unit_price: priceParsed.value,
+      shipping: shipParsed.value,
+    })
+    setSavingVinv(false)
+    if (res.error) {
+      setVinvErr(res.error)
+      return
+    }
+
+    const totalBilled = calcQuoteTotal(
+      qtyParsed.value,
+      priceParsed.value,
+      shipParsed.value,
+    )
+    const evalMatch = evaluateVendorInvoiceMatch(
+      vinvContext.po,
+      vinvContext.grnQty,
+      {
+        qty_billed: qtyParsed.value,
+        total_amount: totalBilled,
+        resolution: 'none',
+      },
+    )
+
+    setVinvPoId(null)
+    setCasePrId(null)
+    if (evalMatch.matchOk) {
+      setBanner({
+        targetTab: 6,
+        message: `Tagihan ${invNo} cocok dengan penerimaan.`,
+        label: 'Lanjut ke 6 Pembayaran',
+      })
+    } else {
+      setBanner({
+        targetTab: 5,
+        message: `Tagihan ${invNo} memiliki selisih. Tinjau di tab Tagihan.`,
+        label: 'Lihat di 5 Tagihan',
+      })
+    }
+    toast.success(`Tagihan ${invNo} disimpan.`)
+  }
+
+  function openPayModal(prId: string) {
+    const pr = prs.find((p) => p.id === prId)
+    if (!pr) return
+    const info = getProcurementCase(
+      pr,
+      quotes,
+      pos,
+      grns,
+      vendorInvoices,
+      vendorPayments,
+    )
+    if (!info.activePo || !info.vendorInvoice || !info.matchOk) {
+      toast.error('Tagihan belum cocok atau belum dicatat.')
+      return
+    }
+    if (info.vendorPayment) {
+      toast.info(`${info.vendorPayment.number} sudah dibayar.`)
+      return
+    }
+    setPayPrId(prId)
+    setPayMethod('transfer')
+    setPayDate(todayISO())
+    setPayNote('')
+    setPayErr(null)
+  }
+
+  async function handlePaySubmit(e: FormEvent) {
+    e.preventDefault()
+    if (!payContext || paying) return
+    setPayErr(null)
+    if (!/^\d{4}-\d{2}-\d{2}$/.test(payDate.trim())) {
+      setPayErr('Tanggal pembayaran wajib diisi.')
+      return
+    }
+    setPaying(true)
+    const res = await payVendorInvoice(payContext.po.id, {
+      date: payDate.trim(),
+      payment_method: payMethod,
+      note: payNote.trim() || null,
+    })
+    setPaying(false)
+    if (res.error) {
+      setPayErr(res.error)
+      return
+    }
+    await reloadTransactions()
+    setPayPrId(null)
+    setCasePrId(null)
+    setBanner(null)
+    setTab(6)
+    toast.success('Pembayaran dicatat ke transaksi pengeluaran.')
   }
 
   function handleStageAction(
@@ -615,6 +1113,22 @@ export default function ProcurementPage() {
       if (po) setPrintPreview({ kind: 'po', po })
       return
     }
+    if (kind === 'create-grn' && poId) {
+      openGrnModal(poId)
+      return
+    }
+    if (kind === 'close-po' && poId) {
+      openClosePoShortModal(poId)
+      return
+    }
+    if (kind === 'create-vinv' && poId) {
+      openVendorInvModal(poId)
+      return
+    }
+    if (kind === 'pay') {
+      openPayModal(prId)
+      return
+    }
     setCasePrId(prId)
   }
 
@@ -625,6 +1139,9 @@ export default function ProcurementPage() {
     { id: 1, num: '1', label: 'Permintaan' },
     { id: 2, num: '2', label: 'Penawaran' },
     { id: 3, num: '3', label: 'Pesanan' },
+    { id: 4, num: '4', label: 'Penerimaan' },
+    { id: 5, num: '5', label: 'Tagihan' },
+    { id: 6, num: '6', label: 'Pembayaran' },
   ]
 
   const currentRowsAll = stages[tab]
@@ -661,11 +1178,11 @@ export default function ProcurementPage() {
         </div>
       )}
 
-      {/* 3 Tab Bernomor Fase 3 + Badge Perlu Tindakan */}
+      {/* 6 Tab Bernomor Fase 4 + Badge Perlu Tindakan */}
       <div
         role="tablist"
         aria-label="Tahap pengadaan"
-        className="grid grid-cols-3 gap-2"
+        className="grid grid-cols-3 gap-2 xl:grid-cols-6"
       >
         {tabMeta.map((t) => {
           const active = tab === t.id
@@ -681,12 +1198,12 @@ export default function ProcurementPage() {
                 setTab(t.id)
                 setBanner(null)
               }}
-              className={`grid h-auto grid-cols-[auto_1fr] items-center justify-normal gap-x-2 gap-y-1.5 px-2.5 py-2 text-left sm:flex sm:items-center sm:justify-between sm:gap-2 sm:px-3 sm:py-2.5 ${
+              className={`grid h-auto grid-cols-[auto_1fr] items-center justify-normal gap-x-2 gap-y-1.5 px-2.5 py-2 text-left sm:flex sm:items-center sm:justify-between sm:gap-2 sm:px-3 sm:py-2.5 xl:gap-1.5 xl:px-2 ${
                 active ? 'border-primary ring-1 ring-primary' : 'bg-card'
               }`}
             >
               <span
-                className={`col-start-1 row-start-1 grid h-6 w-6 shrink-0 place-items-center rounded-full text-xs font-bold ${
+                className={`col-start-1 row-start-1 grid h-6 w-6 shrink-0 place-items-center rounded-full text-xs font-bold xl:h-5 xl:w-5 xl:text-[11px] ${
                   active
                     ? 'bg-primary text-primary-foreground'
                     : 'bg-muted text-muted-foreground'
@@ -694,7 +1211,7 @@ export default function ProcurementPage() {
               >
                 {t.num}
               </span>
-              <span className="col-span-2 row-start-2 text-xs font-semibold leading-tight sm:min-w-0 sm:flex-1 sm:truncate sm:text-sm">
+              <span className="col-span-2 row-start-2 text-xs font-semibold leading-tight sm:min-w-0 sm:flex-1 sm:truncate sm:text-sm xl:text-xs">
                 {t.label}
               </span>
               <Badge
@@ -707,6 +1224,17 @@ export default function ProcurementPage() {
           )
         })}
       </div>
+
+      {execSchemaMissing && tab >= 4 && (
+        <div className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-muted px-3.5 py-2.5 text-xs text-warning">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            Tahap Penerimaan, Tagihan, dan Pembayaran memerlukan Migrasi 05 (
+            <code>20261214_05_procurement_execution.sql</code>) di SQL Editor
+            Supabase.
+          </span>
+        </div>
+      )}
 
       <FadeTab key={tab}>
         <Card className="overflow-hidden">
@@ -943,6 +1471,248 @@ export default function ProcurementPage() {
                       </TableBody>
                     </Table>
                   )}
+
+                  {tab === 4 && (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>No</TableHead>
+                          <TableHead>PO</TableHead>
+                          <TableHead className="text-right">Dipesan</TableHead>
+                          <TableHead className="text-right">Diterima</TableHead>
+                          <TableHead className="text-right">Ditolak</TableHead>
+                          <TableHead>Status</TableHead>
+                          <TableHead className="text-right">Aksi</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {stages[4]
+                          .filter((r) => filter === 'all' || needsAction(r))
+                          .map((r) => (
+                            <TableRow key={r.key}>
+                              <TableCell className="font-semibold">
+                                <Button
+                                  type="button"
+                                  variant="link"
+                                  className="h-auto p-0 font-semibold"
+                                  onClick={() => setCasePrId(r.prId)}
+                                >
+                                  {r.number}
+                                </Button>
+                              </TableCell>
+                              <TableCell>{r.poNumber}</TableCell>
+                              <TableCell className="text-right tabular-nums">
+                                {r.orderedLabel}
+                              </TableCell>
+                              <TableCell className="text-right font-semibold tabular-nums">
+                                {r.receivedLabel}
+                              </TableCell>
+                              <TableCell className="text-right tabular-nums">
+                                {r.rejectedLabel}
+                              </TableCell>
+                              <TableCell>
+                                <Badge
+                                  variant="outline"
+                                  className={statusBadgeClass(r.status)}
+                                >
+                                  {r.status}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="text-right">
+                                <div className="flex justify-end gap-1.5">
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    variant={
+                                      r.status === 'Selesai'
+                                        ? 'outline'
+                                        : 'default'
+                                    }
+                                    onClick={() =>
+                                      handleStageAction(
+                                        r.actionKind,
+                                        r.prId,
+                                        r.poId,
+                                      )
+                                    }
+                                  >
+                                    {r.actionLabel}
+                                  </Button>
+                                  {r.canClose && (
+                                    <Button
+                                      type="button"
+                                      size="sm"
+                                      variant="outline"
+                                      onClick={() =>
+                                        handleStageAction(
+                                          'close-po',
+                                          r.prId,
+                                          r.poId,
+                                        )
+                                      }
+                                    >
+                                      Tutup sisa
+                                    </Button>
+                                  )}
+                                </div>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                      </TableBody>
+                    </Table>
+                  )}
+
+                  {tab === 5 && (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>No tagihan</TableHead>
+                          <TableHead>PO</TableHead>
+                          <TableHead className="text-right">Diterima</TableHead>
+                          <TableHead className="text-right">Ditagih</TableHead>
+                          <TableHead className="text-right">Selisih</TableHead>
+                          <TableHead>Status</TableHead>
+                          <TableHead className="text-right">Aksi</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {stages[5]
+                          .filter((r) => filter === 'all' || needsAction(r))
+                          .map((r) => (
+                            <TableRow key={r.key}>
+                              <TableCell className="font-semibold">
+                                <Button
+                                  type="button"
+                                  variant="link"
+                                  className="h-auto p-0 font-semibold"
+                                  onClick={() => setCasePrId(r.prId)}
+                                >
+                                  {r.number}
+                                </Button>
+                              </TableCell>
+                              <TableCell>{r.poNumber}</TableCell>
+                              <TableCell className="text-right tabular-nums">
+                                {r.receivedLabel}
+                              </TableCell>
+                              <TableCell className="text-right font-semibold tabular-nums">
+                                {r.billedAmount !== null
+                                  ? formatIDR(r.billedAmount)
+                                  : '—'}
+                              </TableCell>
+                              <TableCell
+                                className={`text-right tabular-nums ${
+                                  r.diff !== 0
+                                    ? 'font-semibold text-expense-foreground'
+                                    : ''
+                                }`}
+                              >
+                                {r.billedAmount === null
+                                  ? '—'
+                                  : r.diff === 0
+                                    ? 'Rp0'
+                                    : fmtNet(r.diff)}
+                              </TableCell>
+                              <TableCell>
+                                <Badge
+                                  variant="outline"
+                                  className={statusBadgeClass(r.status)}
+                                >
+                                  {r.status}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="text-right">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant={
+                                    r.status === 'Selesai'
+                                      ? 'outline'
+                                      : 'default'
+                                  }
+                                  onClick={() =>
+                                    handleStageAction(
+                                      r.actionKind,
+                                      r.prId,
+                                      r.poId,
+                                    )
+                                  }
+                                >
+                                  {r.actionLabel}
+                                </Button>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                      </TableBody>
+                    </Table>
+                  )}
+
+                  {tab === 6 && (
+                    <Table>
+                      <TableHeader>
+                        <TableRow>
+                          <TableHead>No</TableHead>
+                          <TableHead>Vendor</TableHead>
+                          <TableHead className="text-right">Jumlah</TableHead>
+                          <TableHead>Tanggal</TableHead>
+                          <TableHead>Status</TableHead>
+                          <TableHead className="text-right">Aksi</TableHead>
+                        </TableRow>
+                      </TableHeader>
+                      <TableBody>
+                        {stages[6]
+                          .filter((r) => filter === 'all' || needsAction(r))
+                          .map((r) => (
+                            <TableRow key={r.key}>
+                              <TableCell className="font-semibold">
+                                <Button
+                                  type="button"
+                                  variant="link"
+                                  className="h-auto p-0 font-semibold"
+                                  onClick={() => setCasePrId(r.prId)}
+                                >
+                                  {r.number}
+                                </Button>
+                              </TableCell>
+                              <TableCell>{r.vendorName}</TableCell>
+                              <TableCell className="text-right font-semibold tabular-nums">
+                                {formatIDR(r.amount)}
+                              </TableCell>
+                              <TableCell className="text-muted-foreground">
+                                {formatDateShortID(r.date)}
+                              </TableCell>
+                              <TableCell>
+                                <Badge
+                                  variant="outline"
+                                  className={statusBadgeClass(r.status)}
+                                >
+                                  {r.status}
+                                </Badge>
+                              </TableCell>
+                              <TableCell className="text-right">
+                                <Button
+                                  type="button"
+                                  size="sm"
+                                  variant={
+                                    r.status === 'Selesai'
+                                      ? 'outline'
+                                      : 'default'
+                                  }
+                                  onClick={() =>
+                                    handleStageAction(
+                                      r.actionKind,
+                                      r.prId,
+                                      r.poId,
+                                    )
+                                  }
+                                >
+                                  {r.actionLabel}
+                                </Button>
+                              </TableCell>
+                            </TableRow>
+                          ))}
+                      </TableBody>
+                    </Table>
+                  )}
                 </div>
 
                 {/* Mobile Cards */}
@@ -1066,6 +1836,169 @@ export default function ProcurementPage() {
                             <span>{r.vendorName}</span>
                             <span className="font-bold tabular-nums text-foreground">
                               {formatIDR(r.total)}
+                            </span>
+                          </div>
+                          <div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={
+                                r.status === 'Selesai' ? 'outline' : 'default'
+                              }
+                              onClick={() =>
+                                handleStageAction(r.actionKind, r.prId, r.poId)
+                              }
+                            >
+                              {r.actionLabel}
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+
+                  {tab === 4 &&
+                    stages[4]
+                      .filter((r) => filter === 'all' || needsAction(r))
+                      .map((r) => (
+                        <div key={r.key} className="space-y-2 p-3.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <Button
+                              type="button"
+                              variant="link"
+                              className="h-auto p-0 font-semibold"
+                              onClick={() => setCasePrId(r.prId)}
+                            >
+                              {r.number}
+                            </Button>
+                            <Badge
+                              variant="outline"
+                              className={statusBadgeClass(r.status)}
+                            >
+                              {r.status}
+                            </Badge>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                            <span>{r.poNumber}</span>
+                            <span>
+                              Terima:{' '}
+                              <b className="tabular-nums text-foreground">
+                                {r.receivedLabel}
+                              </b>{' '}
+                              / {r.orderedLabel} (Tolak {r.rejectedLabel})
+                            </span>
+                          </div>
+                          <div className="flex flex-wrap gap-2">
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={
+                                r.status === 'Selesai' ? 'outline' : 'default'
+                              }
+                              onClick={() =>
+                                handleStageAction(r.actionKind, r.prId, r.poId)
+                              }
+                            >
+                              {r.actionLabel}
+                            </Button>
+                            {r.canClose && (
+                              <Button
+                                type="button"
+                                size="sm"
+                                variant="outline"
+                                onClick={() =>
+                                  handleStageAction(
+                                    'close-po',
+                                    r.prId,
+                                    r.poId,
+                                  )
+                                }
+                              >
+                                Tutup sisa
+                              </Button>
+                            )}
+                          </div>
+                        </div>
+                      ))}
+
+                  {tab === 5 &&
+                    stages[5]
+                      .filter((r) => filter === 'all' || needsAction(r))
+                      .map((r) => (
+                        <div key={r.key} className="space-y-2 p-3.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <Button
+                              type="button"
+                              variant="link"
+                              className="h-auto p-0 font-semibold"
+                              onClick={() => setCasePrId(r.prId)}
+                            >
+                              {r.number}
+                            </Button>
+                            <Badge
+                              variant="outline"
+                              className={statusBadgeClass(r.status)}
+                            >
+                              {r.status}
+                            </Badge>
+                          </div>
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs text-muted-foreground">
+                            <span>
+                              {r.poNumber} · Terima {r.receivedLabel}
+                            </span>
+                            <span>
+                              Tagih:{' '}
+                              <b className="tabular-nums text-foreground">
+                                {r.billedAmount !== null
+                                  ? formatIDR(r.billedAmount)
+                                  : '—'}
+                              </b>
+                              {r.billedAmount !== null &&
+                                ` · Selisih: ${r.diff === 0 ? 'Rp0' : fmtNet(r.diff)}`}
+                            </span>
+                          </div>
+                          <div>
+                            <Button
+                              type="button"
+                              size="sm"
+                              variant={
+                                r.status === 'Selesai' ? 'outline' : 'default'
+                              }
+                              onClick={() =>
+                                handleStageAction(r.actionKind, r.prId, r.poId)
+                              }
+                            >
+                              {r.actionLabel}
+                            </Button>
+                          </div>
+                        </div>
+                      ))}
+
+                  {tab === 6 &&
+                    stages[6]
+                      .filter((r) => filter === 'all' || needsAction(r))
+                      .map((r) => (
+                        <div key={r.key} className="space-y-2 p-3.5">
+                          <div className="flex items-center justify-between gap-2">
+                            <Button
+                              type="button"
+                              variant="link"
+                              className="h-auto p-0 font-semibold"
+                              onClick={() => setCasePrId(r.prId)}
+                            >
+                              {r.number}
+                            </Button>
+                            <Badge
+                              variant="outline"
+                              className={statusBadgeClass(r.status)}
+                            >
+                              {r.status}
+                            </Badge>
+                          </div>
+                          <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
+                            <span>
+                              {r.vendorName} · {formatDateShortID(r.date)}
+                            </span>
+                            <span className="font-bold tabular-nums text-foreground">
+                              {formatIDR(r.amount)}
                             </span>
                           </div>
                           <div>
@@ -1646,39 +2579,52 @@ export default function ProcurementPage() {
               </DialogHeader>
 
               <div className="space-y-3">
-                {/* Timeline 3 tahap aktif Fase 3 */}
+                {/* Timeline 6 tahap aktif Fase 4 */}
                 <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  {(['Permintaan', 'Penawaran', 'Pesanan'] as const).map(
-                    (step, i) => {
-                      const stageIdx = activeCase.activePo
-                        ? 3
-                        : activeCase.quotes.length > 0
-                          ? 2
-                          : 1
-                      const done = !activeCase.pr.voided_at && i + 1 < stageIdx
-                      const current =
-                        !activeCase.pr.voided_at && i + 1 === stageIdx
-                      return (
-                        <div key={step} className="flex items-center gap-1.5">
-                          {i > 0 && (
-                            <span className="text-muted-foreground">→</span>
-                          )}
-                          <Badge
-                            variant="outline"
-                            className={
-                              done
-                                ? 'border-transparent bg-income-muted text-income-foreground'
-                                : current
-                                  ? 'border-primary bg-secondary text-secondary-foreground'
-                                  : 'text-muted-foreground'
-                            }
-                          >
-                            {step}
-                          </Badge>
-                        </div>
-                      )
-                    },
-                  )}
+                  {(
+                    [
+                      'Permintaan',
+                      'Penawaran',
+                      'Pesanan',
+                      'Penerimaan',
+                      'Tagihan',
+                      'Pembayaran',
+                    ] as const
+                  ).map((step, i) => {
+                    const stageIdx = activeCase.vendorPayment
+                      ? 7
+                      : activeCase.vendorInvoice
+                        ? 5
+                        : activeCase.grnQty > 0
+                          ? 4
+                          : activeCase.activePo
+                            ? 3
+                            : activeCase.quotes.length > 0
+                              ? 2
+                              : 1
+                    const done = !activeCase.pr.voided_at && i + 1 < stageIdx
+                    const current =
+                      !activeCase.pr.voided_at && i + 1 === stageIdx
+                    return (
+                      <div key={step} className="flex items-center gap-1.5">
+                        {i > 0 && (
+                          <span className="text-muted-foreground">→</span>
+                        )}
+                        <Badge
+                          variant="outline"
+                          className={
+                            done
+                              ? 'border-transparent bg-income-muted text-income-foreground'
+                              : current
+                                ? 'border-primary bg-secondary text-secondary-foreground'
+                                : 'text-muted-foreground'
+                          }
+                        >
+                          {step}
+                        </Badge>
+                      </div>
+                    )
+                  })}
                 </div>
 
                 {/* Box 1: Permintaan & Persetujuan */}
@@ -1756,18 +2702,22 @@ export default function ProcurementPage() {
                   </div>
                 )}
 
-                {/* Box 3: Pesanan (PO) */}
+                {/* Box 3: Pesanan (PO) & Penerimaan (GRN) */}
                 {activeCase.activePo && (
                   <div className="space-y-1.5 rounded-lg border border-border p-3 text-xs">
                     <div className="flex items-center justify-between gap-2">
                       <span className="font-semibold text-sm">
-                        Pesanan {activeCase.activePo.number}
+                        Pesanan {activeCase.activePo.number} · Diterima{' '}
+                        {activeCase.grnQty}/{activeCase.activePo.qty_ordered}{' '}
+                        {activeCase.activePo.unit}
                       </span>
                       <Badge
                         variant="outline"
-                        className={statusBadgeClass('Selesai')}
+                        className={statusBadgeClass(
+                          activeCase.isReceiveDone ? 'Selesai' : 'Menunggu',
+                        )}
                       >
-                        Terbit
+                        {activeCase.isReceiveDone ? 'Selesai' : 'Menunggu'}
                       </Badge>
                     </div>
                     <p className="text-muted-foreground">
@@ -1777,6 +2727,127 @@ export default function ProcurementPage() {
                       <b className="tabular-nums text-foreground">
                         {formatIDR(activeCase.activePo.total_amount)}
                       </b>
+                    </p>
+                    {activeCase.activePo.closed_short && (
+                      <p className="text-muted-foreground">
+                        Sisa ditutup: {activeCase.activePo.close_reason}
+                      </p>
+                    )}
+                    {activeCase.grns.length === 0 ? (
+                      <p className="text-muted-foreground">
+                        Belum ada penerimaan barang.
+                      </p>
+                    ) : (
+                      <div className="space-y-1 pt-1">
+                        {activeCase.grns.map((g) => (
+                          <div
+                            key={g.id}
+                            className="flex items-center justify-between gap-2"
+                          >
+                            <span>
+                              <b>{g.number}</b> ({formatDateShortID(g.date)}):
+                              Terima {g.qty_received}, Tolak {g.qty_rejected}
+                              {g.note ? ` · ${g.note}` : ''}
+                            </span>
+                            {!activeCase.vendorPayment &&
+                              !activeCase.activePo?.closed_short && (
+                                <Button
+                                  type="button"
+                                  variant="link"
+                                  size="sm"
+                                  className="h-auto p-0 text-xs text-expense-foreground"
+                                  onClick={() =>
+                                    openReasonDialog({
+                                      kind: 'grn',
+                                      id: g.id,
+                                      title: `Batalkan ${g.number}?`,
+                                      description:
+                                        'Stok barang dikurangi kembali dan mutasi dicatat di buku stok.',
+                                      submitLabel: 'Batalkan',
+                                      destructive: true,
+                                      placeholder: 'mis. Salah catat jumlah',
+                                    })
+                                  }
+                                >
+                                  Batalkan
+                                </Button>
+                              )}
+                          </div>
+                        ))}
+                      </div>
+                    )}
+                  </div>
+                )}
+
+                {/* Box 4: Tagihan Vendor */}
+                {activeCase.activePo && activeCase.vendorInvoice && (
+                  <div className="space-y-1.5 rounded-lg border border-border p-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-sm">
+                        Tagihan {activeCase.vendorInvoice.invoice_number}
+                      </span>
+                      <Badge
+                        variant="outline"
+                        className={statusBadgeClass(activeCase.matchStatus)}
+                      >
+                        {activeCase.matchStatus}
+                      </Badge>
+                    </div>
+                    <p>
+                      Ditagih:{' '}
+                      <b className="tabular-nums">
+                        {activeCase.vendorInvoice.qty_billed} ×{' '}
+                        {formatIDR(activeCase.vendorInvoice.unit_price)}
+                        {activeCase.vendorInvoice.shipping > 0
+                          ? ` + ongkir ${formatIDR(activeCase.vendorInvoice.shipping)}`
+                          : ''}{' '}
+                        = {formatIDR(activeCase.vendorInvoice.total_amount)}
+                      </b>
+                      {activeCase.invoiceDiff !== 0 && (
+                        <span className="ml-2 font-semibold text-expense-foreground">
+                          (Selisih {fmtNet(activeCase.invoiceDiff)})
+                        </span>
+                      )}
+                    </p>
+                    {activeCase.vendorInvoice.resolution_reason && (
+                      <p className="text-muted-foreground">
+                        Keputusan:{' '}
+                        {activeCase.vendorInvoice.resolution ===
+                        'approved_variance'
+                          ? 'Selisih disetujui'
+                          : 'Minta revisi'}{' '}
+                        — {activeCase.vendorInvoice.resolution_reason}
+                      </p>
+                    )}
+                  </div>
+                )}
+
+                {/* Box 5: Pembayaran */}
+                {activeCase.vendorPayment && (
+                  <div className="space-y-1.5 rounded-lg border border-border p-3 text-xs">
+                    <div className="flex items-center justify-between gap-2">
+                      <span className="font-semibold text-sm">
+                        Pembayaran {activeCase.vendorPayment.number}
+                      </span>
+                      <Badge
+                        variant="outline"
+                        className={statusBadgeClass('Selesai')}
+                      >
+                        Selesai
+                      </Badge>
+                    </div>
+                    <p className="text-muted-foreground">
+                      {formatDateShortID(activeCase.vendorPayment.date)} ·{' '}
+                      {formatPaymentMethod(
+                        activeCase.vendorPayment.payment_method,
+                      )}{' '}
+                      ·{' '}
+                      <b className="tabular-nums text-foreground">
+                        {formatIDR(activeCase.vendorPayment.amount)}
+                      </b>
+                      {activeCase.vendorPayment.note
+                        ? ` · ${activeCase.vendorPayment.note}`
+                        : ''}
                     </p>
                   </div>
                 )}
@@ -1789,37 +2860,68 @@ export default function ProcurementPage() {
                       type="button"
                       variant="ghost"
                       className="text-expense-foreground hover:bg-expense-muted"
-                      onClick={() => {
-                        setVoidReason('')
-                        setVoidErr(null)
-                        setVoidTarget({
+                      onClick={() =>
+                        openReasonDialog({
                           kind: 'pr',
                           id: activeCase.pr.id,
-                          label: activeCase.pr.number,
+                          title: `Batalkan ${activeCase.pr.number}?`,
+                          description:
+                            'Dokumen tidak dihapus, hanya ditandai dibatalkan dengan alasan dan nomor tidak dipakai ulang.',
+                          submitLabel: 'Batalkan',
+                          destructive: true,
+                          placeholder: 'mis. Perubahan rencana tanam',
                         })
-                      }}
+                      }
                     >
                       <Ban className="h-4 w-4" />
                       Batalkan PR
                     </Button>
                   )}
-                  {activeCase.activePo && (
+                  {activeCase.activePo &&
+                    activeCase.grns.length === 0 &&
+                    !activeCase.vendorInvoice &&
+                    !activeCase.vendorPayment && (
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        className="text-expense-foreground hover:bg-expense-muted"
+                        onClick={() =>
+                          openReasonDialog({
+                            kind: 'po',
+                            id: activeCase.activePo!.id,
+                            title: `Batalkan ${activeCase.activePo!.number}?`,
+                            description:
+                              'Dokumen tidak dihapus, hanya ditandai dibatalkan dengan alasan dan nomor tidak dipakai ulang.',
+                            submitLabel: 'Batalkan',
+                            destructive: true,
+                            placeholder: 'mis. Ganti vendor atau batal beli',
+                          })
+                        }
+                      >
+                        <Ban className="h-4 w-4" />
+                        Batalkan PO
+                      </Button>
+                    )}
+                  {activeCase.vendorPayment && (
                     <Button
                       type="button"
                       variant="ghost"
                       className="text-expense-foreground hover:bg-expense-muted"
-                      onClick={() => {
-                        setVoidReason('')
-                        setVoidErr(null)
-                        setVoidTarget({
-                          kind: 'po',
-                          id: activeCase.activePo!.id,
-                          label: activeCase.activePo!.number,
+                      onClick={() =>
+                        openReasonDialog({
+                          kind: 'payment',
+                          id: activeCase.vendorPayment!.id,
+                          title: `Batalkan ${activeCase.vendorPayment!.number}?`,
+                          description:
+                            'Pembayaran dan transaksi pengeluaran pasangannya dibatalkan; tagihan kembali siap dibayar.',
+                          submitLabel: 'Batalkan bayar',
+                          destructive: true,
+                          placeholder: 'mis. Salah tanggal atau metode bayar',
                         })
-                      }}
+                      }
                     >
                       <Ban className="h-4 w-4" />
-                      Batalkan PO
+                      Batalkan bayar
                     </Button>
                   )}
                 </div>
@@ -1907,6 +3009,104 @@ export default function ProcurementPage() {
                         onClick={() => openIssuePoModal(activeCase.pr.id)}
                       >
                         Terbitkan PO
+                      </Button>
+                    )}
+
+                  {activeCase.activePo &&
+                    !activeCase.isReceiveDone &&
+                    activeCase.grnQty > 0 && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() =>
+                          openClosePoShortModal(activeCase.activePo!.id)
+                        }
+                      >
+                        Tutup sisa
+                      </Button>
+                    )}
+
+                  {activeCase.activePo &&
+                    !activeCase.isReceiveDone &&
+                    !activeCase.vendorPayment && (
+                      <Button
+                        type="button"
+                        onClick={() => openGrnModal(activeCase.activePo!.id)}
+                      >
+                        Catat terima
+                      </Button>
+                    )}
+
+                  {activeCase.activePo &&
+                    !activeCase.vendorPayment &&
+                    activeCase.grnQty > 0 &&
+                    (activeCase.vendorInvoice
+                      ? activeCase.vendorInvoice.resolution ===
+                        'revision_requested'
+                      : activeCase.isReceiveDone) && (
+                      <Button
+                        type="button"
+                        onClick={() =>
+                          openVendorInvModal(activeCase.activePo!.id)
+                        }
+                      >
+                        Catat tagihan
+                      </Button>
+                    )}
+
+                  {activeCase.activePo &&
+                    activeCase.vendorInvoice &&
+                    !activeCase.matchOk &&
+                    !activeCase.vendorPayment && (
+                      <>
+                        <Button
+                          type="button"
+                          variant="outline"
+                          onClick={() =>
+                            openReasonDialog({
+                              kind: 'inv-rev',
+                              id: activeCase.vendorInvoice!.id,
+                              title: 'Minta revisi',
+                              description:
+                                'Tagihan vendor tetap utuh; pembayaran ditahan sampai vendor mengirim revisi.',
+                              submitLabel: 'Tahan',
+                              destructive: false,
+                              placeholder:
+                                'mis. Minta vendor perbaiki harga/jumlah pada tagihan',
+                            })
+                          }
+                        >
+                          Minta revisi
+                        </Button>
+                        <Button
+                          type="button"
+                          onClick={() =>
+                            openReasonDialog({
+                              kind: 'inv-allow',
+                              id: activeCase.vendorInvoice!.id,
+                              title: 'Setujui selisih',
+                              description:
+                                'Wajib alasan. Angka tagihan vendor tetap utuh dan siap dibayar.',
+                              submitLabel: 'Setujui selisih',
+                              destructive: false,
+                              placeholder:
+                                'mis. Selisih harga disetujui karena kenaikan bahan',
+                            })
+                          }
+                        >
+                          Setujui selisih
+                        </Button>
+                      </>
+                    )}
+
+                  {activeCase.activePo &&
+                    activeCase.matchOk &&
+                    !activeCase.vendorPayment && (
+                      <Button
+                        type="button"
+                        onClick={() => openPayModal(activeCase.pr.id)}
+                      >
+                        Bayar
                       </Button>
                     )}
 
@@ -2002,37 +3202,413 @@ export default function ProcurementPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Dialog Pembatalan PR / PO wajib alasan */}
+      {/* Dialog Catat Penerimaan (GRN) */}
       <Dialog
-        open={Boolean(voidTarget)}
+        open={Boolean(grnContext)}
         onOpenChange={(o) => {
-          if (!o) setVoidTarget(null)
+          if (!o) setGrnPoId(null)
+        }}
+      >
+        <DialogContent className="max-w-md">
+          {grnContext && (
+            <>
+              <DialogHeader>
+                <DialogTitle>Catat Penerimaan</DialogTitle>
+                <DialogDescription>
+                  {grnContext.po.number} · {grnContext.po.vendor_name}
+                </DialogDescription>
+              </DialogHeader>
+              <form onSubmit={handleSaveGrn} className="space-y-3">
+                <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 p-3 text-xs">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-muted-foreground">Barang</span>
+                    <span className="font-semibold">
+                      {grnContext.po.item_name}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-muted-foreground">
+                      Diterima / Pesan
+                    </span>
+                    <span className="font-semibold tabular-nums">
+                      {grnContext.received} / {grnContext.po.qty_ordered}{' '}
+                      {grnContext.po.unit} (Sisa {grnContext.remaining})
+                    </span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="grn-recv">Diterima baik</Label>
+                    <Input
+                      id="grn-recv"
+                      type="text"
+                      inputMode="decimal"
+                      value={grnRecvRaw}
+                      onChange={(e) => {
+                        setGrnRecvRaw(e.target.value)
+                        if (grnErr) setGrnErr(null)
+                      }}
+                      className="tabular-nums"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="grn-rej">Ditolak</Label>
+                    <Input
+                      id="grn-rej"
+                      type="text"
+                      inputMode="decimal"
+                      value={grnRejRaw}
+                      onChange={(e) => {
+                        setGrnRejRaw(e.target.value)
+                        if (grnErr) setGrnErr(null)
+                      }}
+                      className="tabular-nums"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="grn-date">Tanggal terima</Label>
+                  <Input
+                    id="grn-date"
+                    type="date"
+                    required
+                    value={grnDate}
+                    onChange={(e) => {
+                      setGrnDate(e.target.value)
+                      if (grnErr) setGrnErr(null)
+                    }}
+                  />
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="grn-note">Catatan</Label>
+                  <Input
+                    id="grn-note"
+                    value={grnNote}
+                    onChange={(e) => setGrnNote(e.target.value)}
+                    placeholder="Kondisi barang saat tiba"
+                  />
+                </div>
+                {grnErr && (
+                  <p className="text-xs font-medium text-expense-foreground">
+                    {grnErr}
+                  </p>
+                )}
+                <DialogFooter>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setGrnPoId(null)}
+                    disabled={savingGrn}
+                  >
+                    Batal
+                  </Button>
+                  <Button type="submit" disabled={savingGrn}>
+                    {savingGrn && <Loader2 className="h-4 w-4 animate-spin" />}
+                    Simpan
+                  </Button>
+                </DialogFooter>
+              </form>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Catat Tagihan Vendor (Kosong saat dibuka) */}
+      <Dialog
+        open={Boolean(vinvContext)}
+        onOpenChange={(o) => {
+          if (!o) setVinvPoId(null)
+        }}
+      >
+        <DialogContent className="max-w-md">
+          {vinvContext && (
+            <>
+              <DialogHeader>
+                <DialogTitle>Catat Tagihan Vendor</DialogTitle>
+                <DialogDescription>
+                  {vinvContext.po.number} · Diterima {vinvContext.grnQty}{' '}
+                  {vinvContext.po.unit}
+                </DialogDescription>
+              </DialogHeader>
+              <form onSubmit={handleSaveVendorInvoice} className="space-y-3">
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="vi-no">Nomor tagihan</Label>
+                    <Input
+                      id="vi-no"
+                      value={vinvNo}
+                      onChange={(e) => {
+                        setVinvNo(e.target.value)
+                        if (vinvErr) setVinvErr(null)
+                      }}
+                      placeholder="Salin dari kertas vendor"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="vi-date">Tanggal tagihan</Label>
+                    <Input
+                      id="vi-date"
+                      type="date"
+                      required
+                      value={vinvDate}
+                      onChange={(e) => {
+                        setVinvDate(e.target.value)
+                        if (vinvErr) setVinvErr(null)
+                      }}
+                    />
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="vi-qty">Jumlah ditagih</Label>
+                    <Input
+                      id="vi-qty"
+                      type="text"
+                      inputMode="decimal"
+                      value={vinvQtyRaw}
+                      onChange={(e) => {
+                        setVinvQtyRaw(e.target.value)
+                        if (vinvErr) setVinvErr(null)
+                      }}
+                      placeholder="Isi jumlah"
+                      className="tabular-nums"
+                    />
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="vi-price">Harga satuan (Rp)</Label>
+                    <Input
+                      id="vi-price"
+                      type="text"
+                      inputMode="decimal"
+                      value={vinvPriceRaw}
+                      onChange={(e) => {
+                        setVinvPriceRaw(formatNominalDraft(e.target.value))
+                        if (vinvErr) setVinvErr(null)
+                      }}
+                      placeholder="Isi harga"
+                      className="tabular-nums"
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="vi-ship">Ongkir ditagih (Rp)</Label>
+                  <Input
+                    id="vi-ship"
+                    type="text"
+                    inputMode="decimal"
+                    value={vinvShipRaw}
+                    onChange={(e) => {
+                      setVinvShipRaw(formatNominalDraft(e.target.value))
+                      if (vinvErr) setVinvErr(null)
+                    }}
+                    placeholder="0"
+                    className="tabular-nums"
+                  />
+                </div>
+                <div className="space-y-1 rounded-lg border border-border bg-muted/40 p-3 text-xs">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-muted-foreground">
+                      Diterima ({vinvContext.grnQty} ×{' '}
+                      {formatIDR(vinvContext.po.unit_price)})
+                    </span>
+                    <span className="font-semibold tabular-nums">
+                      {formatIDR(vinvContext.expectedGoods)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-muted-foreground">Ongkir di PO</span>
+                    <span className="font-semibold tabular-nums">
+                      {formatIDR(vinvContext.poShipping)}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-muted-foreground">Ditagih</span>
+                    <span className="font-semibold tabular-nums">
+                      {vinvContext.billedTotal !== null
+                        ? formatIDR(vinvContext.billedTotal)
+                        : '—'}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-muted-foreground">Selisih</span>
+                    <span
+                      className={`font-bold tabular-nums ${
+                        vinvContext.diff === null
+                          ? ''
+                          : vinvContext.diff === 0
+                            ? 'text-income-foreground'
+                            : 'text-expense-foreground'
+                      }`}
+                    >
+                      {vinvContext.diff === null
+                        ? '—'
+                        : fmtNet(vinvContext.diff)}
+                    </span>
+                  </div>
+                </div>
+                {vinvErr && (
+                  <p className="text-xs font-medium text-expense-foreground">
+                    {vinvErr}
+                  </p>
+                )}
+                <DialogFooter>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setVinvPoId(null)}
+                    disabled={savingVinv}
+                  >
+                    Batal
+                  </Button>
+                  <Button type="submit" disabled={savingVinv}>
+                    {savingVinv && <Loader2 className="h-4 w-4 animate-spin" />}
+                    Simpan
+                  </Button>
+                </DialogFooter>
+              </form>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Bayar Tagihan Vendor */}
+      <Dialog
+        open={Boolean(payContext)}
+        onOpenChange={(o) => {
+          if (!o) setPayPrId(null)
+        }}
+      >
+        <DialogContent className="max-w-md">
+          {payContext && (
+            <>
+              <DialogHeader>
+                <DialogTitle>Bayar Tagihan</DialogTitle>
+                <DialogDescription>
+                  {payContext.po.number} · {payContext.inv.invoice_number}
+                </DialogDescription>
+              </DialogHeader>
+              <form onSubmit={handlePaySubmit} className="space-y-3">
+                <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 p-3 text-xs">
+                  <div className="flex justify-between gap-2">
+                    <span className="text-muted-foreground">Vendor</span>
+                    <span className="font-semibold">
+                      {payContext.po.vendor_name}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-muted-foreground">Barang</span>
+                    <span className="font-semibold">
+                      {payContext.inv.qty_billed} {payContext.po.unit}{' '}
+                      {payContext.po.item_name}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2">
+                    <span className="text-muted-foreground">Kategori</span>
+                    <span className="font-semibold">
+                      {payContext.categoryName}
+                    </span>
+                  </div>
+                  <div className="flex justify-between gap-2 pt-1 text-sm font-bold">
+                    <span>Jumlah bayar</span>
+                    <span className="tabular-nums text-expense-foreground">
+                      −{formatIDR(payContext.info.payableAmount)}
+                    </span>
+                  </div>
+                </div>
+                <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+                  <div className="space-y-1.5">
+                    <Label htmlFor="pay-method">Metode bayar</Label>
+                    <Select
+                      value={payMethod}
+                      onValueChange={(v) => setPayMethod(v as PaymentMethod)}
+                    >
+                      <SelectTrigger id="pay-method">
+                        <SelectValue />
+                      </SelectTrigger>
+                      <SelectContent>
+                        <SelectItem value="transfer">Transfer</SelectItem>
+                        <SelectItem value="cash">Tunai</SelectItem>
+                        <SelectItem value="qris">QRIS</SelectItem>
+                        <SelectItem value="other">Lainnya</SelectItem>
+                      </SelectContent>
+                    </Select>
+                  </div>
+                  <div className="space-y-1.5">
+                    <Label htmlFor="pay-date">Tanggal bayar</Label>
+                    <Input
+                      id="pay-date"
+                      type="date"
+                      required
+                      value={payDate}
+                      onChange={(e) => {
+                        setPayDate(e.target.value)
+                        if (payErr) setPayErr(null)
+                      }}
+                    />
+                  </div>
+                </div>
+                <div className="space-y-1.5">
+                  <Label htmlFor="pay-note">Catatan (opsional)</Label>
+                  <Input
+                    id="pay-note"
+                    value={payNote}
+                    onChange={(e) => setPayNote(e.target.value)}
+                    placeholder="No. referensi transfer atau keterangan"
+                  />
+                </div>
+                {payErr && (
+                  <p className="text-xs font-medium text-expense-foreground">
+                    {payErr}
+                  </p>
+                )}
+                <DialogFooter>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    onClick={() => setPayPrId(null)}
+                    disabled={paying}
+                  >
+                    Batal
+                  </Button>
+                  <Button type="submit" disabled={paying}>
+                    {paying && <Loader2 className="h-4 w-4 animate-spin" />}
+                    Bayar Sekarang
+                  </Button>
+                </DialogFooter>
+              </form>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Alasan (Batalkan PR/PO/GRN/Bayar, Tutup Sisa, Minta Revisi, Setujui Selisih) */}
+      <Dialog
+        open={Boolean(reasonTarget)}
+        onOpenChange={(o) => {
+          if (!o) setReasonTarget(null)
         }}
       >
         <DialogContent className="max-w-sm">
           <DialogHeader>
-            <DialogTitle>Batalkan {voidTarget?.label}?</DialogTitle>
-            <DialogDescription>
-              Dokumen tidak dihapus, hanya ditandai dibatalkan dengan alasan dan
-              nomor tidak dipakai ulang.
-            </DialogDescription>
+            <DialogTitle>{reasonTarget?.title}</DialogTitle>
+            <DialogDescription>{reasonTarget?.description}</DialogDescription>
           </DialogHeader>
-          <form onSubmit={handleConfirmVoid} className="space-y-3">
+          <form onSubmit={handleConfirmReason} className="space-y-3">
             <div className="space-y-1.5">
-              <Label htmlFor="void-proc-reason">Alasan pembatalan</Label>
+              <Label htmlFor="proc-reason-text">Alasan</Label>
               <Textarea
-                id="void-proc-reason"
+                id="proc-reason-text"
                 rows={2}
-                value={voidReason}
+                value={reasonText}
                 onChange={(e) => {
-                  setVoidReason(e.target.value)
-                  if (voidErr) setVoidErr(null)
+                  setReasonText(e.target.value)
+                  if (reasonErr) setReasonErr(null)
                 }}
-                placeholder="mis. Perubahan rencana tanam"
+                placeholder={reasonTarget?.placeholder}
               />
-              {voidErr && (
+              {reasonErr && (
                 <p className="text-xs font-medium text-expense-foreground">
-                  {voidErr}
+                  {reasonErr}
                 </p>
               )}
             </div>
@@ -2040,14 +3616,20 @@ export default function ProcurementPage() {
               <Button
                 type="button"
                 variant="outline"
-                onClick={() => setVoidTarget(null)}
-                disabled={voiding}
+                onClick={() => setReasonTarget(null)}
+                disabled={submittingReason}
               >
                 Tutup
               </Button>
-              <Button type="submit" variant="destructive" disabled={voiding}>
-                {voiding && <Loader2 className="h-4 w-4 animate-spin" />}
-                Batalkan
+              <Button
+                type="submit"
+                variant={reasonTarget?.destructive ? 'destructive' : 'default'}
+                disabled={submittingReason}
+              >
+                {submittingReason && (
+                  <Loader2 className="h-4 w-4 animate-spin" />
+                )}
+                {reasonTarget?.submitLabel ?? 'Simpan'}
               </Button>
             </DialogFooter>
           </form>

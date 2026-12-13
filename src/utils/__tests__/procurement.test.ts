@@ -7,27 +7,41 @@ import {
   calcQuoteTotal,
   calcRefDiff,
   calcSavingsVsRef,
+  canClosePoShort,
+  canRecordVendorInvoice,
+  canVoidGrn,
   countTabNeedsAction,
+  evaluateVendorInvoiceMatch,
   formatPoNumber,
   getProcurementCase,
   needsAction,
   nextPoNumber,
+  parseNonNegativeQtyInput,
+  validateGrnInput,
   validatePoNumberFormat,
   validateQuoteSelection,
 } from '../procurement'
 import {
   DEMO_BUSINESS_WS_ID,
   DEMO_PERSONAL_WS_ID,
+  demoClosePoShort,
+  demoCreateGrn,
   demoCreateItem,
   demoCreatePr,
   demoCreateVendor,
   demoDecidePr,
   demoIssuePo,
+  demoPayVendorInvoice,
+  demoResolveVendorInvoice,
   demoSaveQuotes,
+  demoSaveVendorInvoice,
   demoUpdateWorkspace,
   demoUpsertVendorPrice,
+  demoVoidGrn,
   demoVoidPo,
   demoVoidPr,
+  demoVoidTransaction,
+  demoVoidVendorPayment,
   getDemoProcurement,
   getDemoTransactions,
   resetDemoStore,
@@ -452,5 +466,336 @@ describe('aturan pengadaan murni 6.2-6.4 & pembulatan rupiah', () => {
       `${expectedSeq}/PO/TMS/XII/2026`,
     )
     expect(after.pos.some((p) => p.number === oldPoNumber)).toBe(true)
+  })
+})
+
+describe('aturan pengadaan Fase 4 (6.2, 6.5–6.8, 6.10–6.11)', () => {
+  beforeEach(() => {
+    resetDemoStore()
+  })
+
+  it('seed demo memiliki angka 6 tab akurat [1, 0, 0, 0, 1, 1], PO-2026-014 sudah tutup sisa, dan batal btx-2 membuka bayar PO-2026-014', () => {
+    const proc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    const po14 = proc.pos.find((p) => p.id === 'PO-2026-014')!
+    expect(po14.closed_short).toBe(true)
+    expect(po14.close_reason).toBeTruthy()
+
+    const stages = buildStageRows(
+      proc.prs,
+      proc.quotes,
+      proc.pos,
+      proc.items,
+      proc.grns,
+      proc.vendorInvoices,
+      proc.vendorPayments,
+    )
+    expect(countTabNeedsAction(stages, 1)).toBe(1) // PR-2026-016
+    expect(countTabNeedsAction(stages, 2)).toBe(0)
+    expect(countTabNeedsAction(stages, 3)).toBe(0)
+    expect(countTabNeedsAction(stages, 4)).toBe(0) // PO-2026-014 sudah ditutup sisanya
+    expect(countTabNeedsAction(stages, 5)).toBe(1) // PO-2026-013 (Selisih tagihan)
+    expect(countTabNeedsAction(stages, 6)).toBe(1) // PO-2026-015 (Siap dibayar)
+
+    const pay14 = proc.vendorPayments.find((p) => p.po_id === 'PO-2026-014')!
+    expect(pay14.transaction_id).toBe('btx-2')
+    demoVoidTransaction('btx-2', 'Uji batal transaksi pembayaran PO-2026-014')
+
+    const afterVoid = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    expect(
+      afterVoid.vendorPayments.find((p) => p.id === pay14.id)?.voided_at,
+    ).toBeTruthy()
+    const stagesAfter = buildStageRows(
+      afterVoid.prs,
+      afterVoid.quotes,
+      afterVoid.pos,
+      afterVoid.items,
+      afterVoid.grns,
+      afterVoid.vendorInvoices,
+      afterVoid.vendorPayments,
+    )
+    expect(countTabNeedsAction(stagesAfter, 6)).toBe(2)
+    expect(
+      stagesAfter[6].some(
+        (r) => r.poId === 'PO-2026-014' && r.actionKind === 'pay',
+      ),
+    ).toBe(true)
+  })
+
+  it('Aturan 6.5 & 6.6: penerimaan bertahap, tolak melebihi sisa, stok naik & batal kembali, tutup sisa wajib alasan', () => {
+    expect(parseNonNegativeQtyInput('0').value).toBe(0)
+    expect(parseNonNegativeQtyInput('2,5').value).toBe(2.5)
+    expect(parseNonNegativeQtyInput('-1').valid).toBe(false)
+    expect(parseNonNegativeQtyInput('abc').valid).toBe(false)
+
+    // Buat PR -> Penawaran -> Setujui -> Terbitkan PO baru untuk BRG-02 (stok awal 9)
+    const itemBefore = getDemoProcurement(DEMO_BUSINESS_WS_ID).items.find(
+      (it) => it.id === 'BRG-02',
+    )!
+    expect(itemBefore.stock).toBe(9)
+
+    const prId = demoCreatePr(DEMO_BUSINESS_WS_ID, {
+      item_id: 'BRG-02',
+      qty: 10,
+      date: '2026-12-11',
+      need_date: '2026-12-16',
+      requester: 'Agus',
+      approver: 'Rina',
+    })
+    const cur = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    const pr = cur.prs.find((p) => p.id === prId)!
+    const draft = buildQuoteComparisonRows(
+      pr,
+      cur.vendors,
+      cur.vendorPrices,
+      cur.quotes,
+    )
+    const check = validateQuoteSelection(pr.qty, draft, '', false)
+    demoSaveQuotes(prId, check.payload, null)
+    demoDecidePr(prId, 'approved')
+    const poId = demoIssuePo(prId, {
+      date: '2026-12-11',
+      eta_date: '2026-12-14',
+    })
+
+    // Tutup sisa ditolak bila belum ada penerimaan
+    expect(() => demoClosePoShort(poId, 'Belum datang')).toThrow(
+      /Belum ada barang yang diterima/i,
+    )
+
+    // Penerimaan tahap 1: diterima 6, ditolak 1 -> stok naik 9 -> 15
+    const grn1 = demoCreateGrn(poId, {
+      date: '2026-12-12',
+      qty_received: 6,
+      qty_rejected: 1,
+      note: 'Tahap 1',
+    })
+    let after1 = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    expect(after1.items.find((it) => it.id === 'BRG-02')?.stock).toBe(15)
+    expect(after1.stockLedger[after1.stockLedger.length - 1].delta).toBe(6)
+
+    // Tolak melebihi sisa (sisa 4, coba terima 5)
+    const po1 = after1.pos.find((p) => p.id === poId)!
+    expect(
+      validateGrnInput(po1, after1.grns, after1.vendorPayments, {
+        date: '2026-12-13',
+        qty_received: 5,
+        qty_rejected: 0,
+      }).valid,
+    ).toBe(false)
+    expect(() =>
+      demoCreateGrn(poId, {
+        date: '2026-12-13',
+        qty_received: 5,
+        qty_rejected: 0,
+      }),
+    ).toThrow(/Melebihi sisa pesanan/i)
+
+    // Batal GRN tanpa alasan ditolak; dengan alasan mengembalikan stok 15 -> 9
+    expect(() => demoVoidGrn(grn1, '   ')).toThrow(/Alasan pembatalan/i)
+    demoVoidGrn(grn1, 'Salah input')
+    after1 = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    expect(after1.items.find((it) => it.id === 'BRG-02')?.stock).toBe(9)
+    expect(after1.stockLedger[after1.stockLedger.length - 1].delta).toBe(-6)
+
+    // Terima ulang 7, lalu tutup sisa (wajib alasan) -> tidak bisa terima lagi & tidak bisa batal GRN
+    const grn2 = demoCreateGrn(poId, {
+      date: '2026-12-13',
+      qty_received: 7,
+      qty_rejected: 0,
+    })
+    expect(() => demoClosePoShort(poId, '  ')).toThrow(/Alasan tutup sisa/i)
+    demoClosePoShort(poId, 'Stok pabrik habis')
+    const afterClose = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    const closedPo = afterClose.pos.find((p) => p.id === poId)!
+    expect(closedPo.closed_short).toBe(true)
+    expect(canVoidGrn(closedPo, afterClose.vendorPayments).allowed).toBe(false)
+    expect(() => demoVoidGrn(grn2, 'Coba batal')).toThrow(/sisa PO ditutup/i)
+    expect(() =>
+      demoCreateGrn(poId, {
+        date: '2026-12-14',
+        qty_received: 1,
+        qty_rejected: 0,
+      }),
+    ).toThrow(/sudah ditutup/i)
+  })
+
+  it('Aturan 6.7: tagihan ditolak sebelum barang lengkap/tutup sisa, evaluasi selisih + ongkir sekali per PO, minta revisi & setujui selisih', () => {
+    const proc0 = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    // PO-2026-014 masih terima 9/10 & belum tutup sisa -> tagihan baru ditolak jika belum ada inv,
+    // uji pada PO baru dengan ongkir 50.000
+    const prId = demoCreatePr(DEMO_BUSINESS_WS_ID, {
+      item_id: 'BRG-03',
+      qty: 10,
+      date: '2026-12-11',
+      need_date: '2026-12-16',
+      requester: 'Agus',
+      approver: 'Rina',
+    })
+    const pr = getDemoProcurement(DEMO_BUSINESS_WS_ID).prs.find(
+      (p) => p.id === prId,
+    )!
+    const draft = buildQuoteComparisonRows(
+      pr,
+      proc0.vendors,
+      proc0.vendorPrices,
+      proc0.quotes,
+    )
+    const check = validateQuoteSelection(pr.qty, draft, '', false)
+    demoSaveQuotes(prId, check.payload, null) // V-04: 70.000 x 10 + 20.000 = 720.000
+    demoDecidePr(prId, 'approved')
+    const poId = demoIssuePo(prId, {
+      date: '2026-12-11',
+      eta_date: '2026-12-14',
+    })
+
+    // Terima sebagian 6/10 -> tagihan ditolak sebelum lengkap/tutup sisa
+    demoCreateGrn(poId, {
+      date: '2026-12-12',
+      qty_received: 6,
+      qty_rejected: 0,
+    })
+    expect(() =>
+      demoSaveVendorInvoice(poId, {
+        invoice_number: 'INV-PREMATUR',
+        date: '2026-12-12',
+        qty_billed: 6,
+        unit_price: 70000,
+        shipping: 20000,
+      }),
+    ).toThrow(/Terima sisa pesanan atau tutup sisa PO/i)
+
+    // Terima sisa 4/10 -> lengkap 10/10
+    demoCreateGrn(poId, {
+      date: '2026-12-13',
+      qty_received: 4,
+      qty_rejected: 0,
+    })
+
+    // Catat tagihan dengan selisih ongkir (ongkir 30.000 vs PO 20.000 -> total 730.000 vs 720.000)
+    const invId = demoSaveVendorInvoice(poId, {
+      invoice_number: 'INV-DIFF-01',
+      date: '2026-12-13',
+      qty_billed: 10,
+      unit_price: 70000,
+      shipping: 30000,
+    })
+    let proc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    let po = proc.pos.find((p) => p.id === poId)!
+    let inv = proc.vendorInvoices.find((v) => v.id === invId)!
+    let eval1 = evaluateVendorInvoiceMatch(po, 10, inv)
+    expect(eval1.matchOk).toBe(false)
+    expect(eval1.diff).toBe(10000)
+    expect(eval1.matchStatus).toBe('Bermasalah')
+
+    // Bayar ditolak saat tagihan bermasalah
+    expect(() =>
+      demoPayVendorInvoice(poId, {
+        date: '2026-12-13',
+        payment_method: 'transfer',
+      }),
+    ).toThrow(/belum cocok/i)
+
+    // Minta revisi -> masih tertahan, tetapi sekarang boleh catat ulang tagihan yang benar
+    expect(() =>
+      demoResolveVendorInvoice(invId, 'revision_requested', ''),
+    ).toThrow(/Alasan/i)
+    demoResolveVendorInvoice(
+      invId,
+      'revision_requested',
+      'Ongkir harus sesuai PO Rp20.000',
+    )
+    proc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    inv = proc.vendorInvoices.find((v) => v.id === invId)!
+    expect(
+      canRecordVendorInvoice(po, proc.grns, inv, null).allowed,
+    ).toBe(true)
+
+    // Setujui selisih juga membuka kunci bayar (uji pada PO-2026-013 dari seed yang punya selisih +Rp40.000)
+    const seedInv13 = proc.vendorInvoices.find(
+      (v) => v.po_id === 'PO-2026-013',
+    )!
+    demoResolveVendorInvoice(
+      seedInv13.id,
+      'approved_variance',
+      'Kenaikan harga disetujui',
+    )
+    const po13 = getDemoProcurement(DEMO_BUSINESS_WS_ID).pos.find(
+      (p) => p.id === 'PO-2026-013',
+    )!
+    const inv13After = getDemoProcurement(
+      DEMO_BUSINESS_WS_ID,
+    ).vendorInvoices.find((v) => v.id === seedInv13.id)!
+    const eval13 = evaluateVendorInvoiceMatch(po13, 8, inv13After)
+    expect(eval13.matchOk).toBe(true)
+    expect(eval13.payableAmount).toBe(920000)
+  })
+
+  it('Aturan 6.8 & 6.10: bayar membuat tepat 1 transaksi pengeluaran, klik 2x idempoten, batal transaksi atau bayar membuka bayar ulang', () => {
+    const txBefore = getDemoTransactions(DEMO_BUSINESS_WS_ID).length
+    // PO-2026-015 siap dibayar (4 unit Sprayer x 520.000 = 2.080.000, kategori b-alat)
+    const pay1 = demoPayVendorInvoice('PO-2026-015', {
+      date: '2026-12-13',
+      payment_method: 'transfer',
+      note: 'TRX-001',
+    })
+    const pay2 = demoPayVendorInvoice('PO-2026-015', {
+      date: '2026-12-13',
+      payment_method: 'transfer',
+      note: 'TRX-001',
+    })
+    expect(pay1).toBe(pay2)
+
+    const txAfter = getDemoTransactions(DEMO_BUSINESS_WS_ID)
+    expect(txAfter.length).toBe(txBefore + 1)
+    const paymentObj = getDemoProcurement(
+      DEMO_BUSINESS_WS_ID,
+    ).vendorPayments.find((p) => p.id === pay1)!
+    const linkedTx = txAfter.find((t) => t.id === paymentObj.transaction_id)!
+    expect(linkedTx.type).toBe('expense')
+    expect(linkedTx.amount).toBe(2080000)
+    expect(linkedTx.category_id).toBe('b-alat')
+
+    // Aturan 6.10: batalkan transaksi pengeluaran -> pembayaran PO ikut batal & PO kembali siap dibayar di Tab 6
+    demoVoidTransaction(linkedTx.id, 'Salah transfer')
+    const procAfterVoidTx = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    expect(
+      procAfterVoidTx.vendorPayments.find((p) => p.id === pay1)?.voided_at,
+    ).toBeTruthy()
+    const stagesAfterVoidTx = buildStageRows(
+      procAfterVoidTx.prs,
+      procAfterVoidTx.quotes,
+      procAfterVoidTx.pos,
+      procAfterVoidTx.items,
+      procAfterVoidTx.grns,
+      procAfterVoidTx.vendorInvoices,
+      procAfterVoidTx.vendorPayments,
+    )
+    expect(
+      stagesAfterVoidTx[6].some(
+        (r) => r.poId === 'PO-2026-015' && r.actionKind === 'pay',
+      ),
+    ).toBe(true)
+
+    // Bayar ulang -> lalu batalkan dari sisi pembayaran -> transaksi pasangan ikut batal
+    const pay3 = demoPayVendorInvoice('PO-2026-015', {
+      date: '2026-12-14',
+      payment_method: 'cash',
+    })
+    const pay3Obj = getDemoProcurement(
+      DEMO_BUSINESS_WS_ID,
+    ).vendorPayments.find((p) => p.id === pay3)!
+    demoVoidVendorPayment(pay3, 'Ubah metode bayar')
+    const txVoided = getDemoTransactions(DEMO_BUSINESS_WS_ID).find(
+      (t) => t.id === pay3Obj.transaction_id,
+    )!
+    expect(txVoided.voided_at).toBeTruthy()
+    expect(
+      canClosePoShort(
+        getDemoProcurement(DEMO_BUSINESS_WS_ID).pos.find(
+          (p) => p.id === 'PO-2026-015',
+        )!,
+        getDemoProcurement(DEMO_BUSINESS_WS_ID).grns,
+      ).allowed,
+    ).toBe(false)
   })
 })

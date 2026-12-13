@@ -410,11 +410,11 @@ function AppShellInner() {
 
           <Button
             type="button"
-            variant="ghost"
+            variant="default"
             onClick={() => setQuickAddOpen(true)}
-            className="h-12 flex-col gap-0.5 px-1 py-1 text-[11px] font-medium leading-tight text-foreground"
+            className="mx-1 h-11 flex-col gap-0.5 rounded-xl bg-primary px-1 py-1 text-[11px] font-semibold leading-tight text-primary-foreground shadow-sm hover:bg-primary/90"
           >
-            <Plus className="h-4 w-4 shrink-0 text-primary" />
+            <Plus className="h-4 w-4 shrink-0 text-primary-foreground" />
             <span className="max-w-full truncate">Catat</span>
           </Button>
 

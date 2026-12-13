@@ -154,9 +154,9 @@ export interface ReceiptInput {
   items: ReceiptItemInput[]
 }
 
-// ---------- Fase 3: Pengadaan (Vendor, Barang, PR, Penawaran, PO) ----------
+// ---------- Fase 3 & 4: Pengadaan (Vendor, Barang, PR, Penawaran, PO, Penerimaan, Tagihan, Pembayaran) ----------
 export type PrApprovalStatus = 'pending' | 'approved' | 'rejected'
-export type ProcurementStage = 1 | 2 | 3
+export type ProcurementStage = 1 | 2 | 3 | 4 | 5 | 6
 
 export interface Vendor {
   id: string
@@ -346,6 +346,9 @@ export interface PurchaseOrder {
   eta_date: string
   ship_to: string | null
   receive_terms: string | null
+  closed_short?: boolean
+  close_reason?: string | null
+  closed_at?: string | null
   voided_at: string | null
   void_reason: string | null
   created_at: string
@@ -357,4 +360,85 @@ export interface PurchaseOrderInput {
   eta_date: string
   ship_to?: string | null
   receive_terms?: string | null
+}
+
+// ---------- Fase 4: Penerimaan (GRN), Tagihan Vendor, Pembayaran ----------
+export interface GoodsReceipt {
+  id: string
+  workspace_id: string
+  user_id: string
+  number: string
+  po_id: string
+  date: string
+  qty_received: number
+  qty_rejected: number
+  note: string | null
+  voided_at: string | null
+  void_reason: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface GoodsReceiptInput {
+  date: string
+  qty_received: number
+  qty_rejected: number
+  note?: string | null
+}
+
+export type VendorInvoiceResolution =
+  | 'none'
+  | 'revision_requested'
+  | 'approved_variance'
+
+export interface VendorInvoice {
+  id: string
+  workspace_id: string
+  user_id: string
+  po_id: string
+  invoice_number: string
+  date: string
+  qty_billed: number
+  unit_price: number
+  shipping: number
+  total_amount: number
+  resolution: VendorInvoiceResolution
+  resolution_reason: string | null
+  resolved_at: string | null
+  voided_at: string | null
+  void_reason: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface VendorInvoiceInput {
+  invoice_number: string
+  date: string
+  qty_billed: number
+  unit_price: number
+  shipping: number
+}
+
+export interface VendorPayment {
+  id: string
+  workspace_id: string
+  user_id: string
+  number: string
+  po_id: string
+  vendor_invoice_id: string
+  transaction_id: string | null
+  date: string
+  amount: number
+  payment_method: PaymentMethod
+  note: string | null
+  voided_at: string | null
+  void_reason: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface VendorPaymentInput {
+  date: string
+  payment_method: PaymentMethod
+  note?: string | null
 }
