@@ -24,6 +24,7 @@ export interface Workspace {
   signatory_title: string | null
   default_doc_type: DocType
   is_pkp: boolean
+  po_number_format?: string | null
   archived_at: string | null
   created_at: string
   updated_at: string
@@ -45,6 +46,7 @@ export interface WorkspaceUpdateInput {
   signatory_title?: string | null
   default_doc_type?: DocType
   is_pkp?: boolean
+  po_number_format?: string | null
 }
 
 export interface Category {
@@ -126,6 +128,7 @@ export interface Receipt {
   customer_address: string | null
   customer_tax_id: string | null
   note: string | null
+  cash_received?: number | null
   transaction_id: string | null
   paid_at: string | null
   voided_at: string | null
@@ -147,5 +150,211 @@ export interface ReceiptInput {
   customer_address?: string | null
   customer_tax_id?: string | null
   note?: string | null
+  cash_received?: number | null
   items: ReceiptItemInput[]
+}
+
+// ---------- Fase 3: Pengadaan (Vendor, Barang, PR, Penawaran, PO) ----------
+export type PrApprovalStatus = 'pending' | 'approved' | 'rejected'
+export type ProcurementStage = 1 | 2 | 3
+
+export interface Vendor {
+  id: string
+  workspace_id: string
+  user_id: string
+  name: string
+  specialty: string | null
+  city: string | null
+  phone: string | null
+  payment_term: string
+  archived_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface VendorInput {
+  name: string
+  specialty?: string | null
+  city?: string | null
+  phone?: string | null
+  payment_term: string
+}
+
+export interface VendorPriceHistoryEntry {
+  unit_price: number
+  shipping: number
+  lead_days?: number
+  effective_date: string
+}
+
+export interface VendorPrice {
+  id: string
+  workspace_id: string
+  vendor_id: string
+  item_id: string
+  unit_price: number
+  shipping: number
+  lead_days: number
+  effective_date: string
+  history: VendorPriceHistoryEntry[]
+  created_at: string
+  updated_at: string
+}
+
+export interface VendorPriceInput {
+  vendor_id: string
+  item_id: string
+  unit_price: number
+  shipping: number
+  lead_days: number
+  effective_date: string
+}
+
+export interface ProcItem {
+  id: string
+  workspace_id: string
+  user_id: string
+  name: string
+  category_name: string
+  expense_category_id: string | null
+  unit: string
+  ref_price: number
+  stock: number
+  archived_at: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface ProcItemInput {
+  name: string
+  category_name: string
+  expense_category_id?: string | null
+  unit: string
+  ref_price: number
+  stock: number
+}
+
+export interface StockLedgerEntry {
+  id: string
+  workspace_id: string
+  item_id: string
+  date: string
+  delta: number
+  stock_before: number
+  stock_after: number
+  ref_type: string
+  ref_code: string
+  note: string | null
+  created_at: string
+}
+
+export interface PurchaseRequest {
+  id: string
+  workspace_id: string
+  user_id: string
+  number: string
+  date: string
+  item_id: string
+  item_name: string
+  unit: string
+  qty: number
+  ref_price: number
+  need_date: string
+  requester: string
+  approver: string
+  note: string | null
+  approval_status: PrApprovalStatus
+  approval_note: string | null
+  approved_at: string | null
+  reason_non_cheapest: string | null
+  voided_at: string | null
+  void_reason: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface PurchaseRequestInput {
+  item_id: string
+  qty: number
+  date: string
+  need_date: string
+  requester: string
+  approver: string
+  note?: string | null
+}
+
+export interface Quote {
+  id: string
+  workspace_id: string
+  pr_id: string
+  vendor_id: string
+  vendor_name: string
+  unit_price: number
+  shipping: number
+  lead_days: number
+  payment_term: string
+  source_date: string | null
+  is_modified: boolean
+  is_chosen: boolean
+  is_active: boolean
+  created_at: string
+  updated_at: string
+}
+
+export interface QuoteDraftRow {
+  vendor_id: string
+  vendor_name: string
+  payment_term: string
+  unit_price: number | null
+  shipping: number
+  lead_days: number | null
+  source_date: string | null
+  orig_price: number | null
+  is_modified: boolean
+  is_chosen: boolean
+}
+
+export interface QuoteInput {
+  vendor_id: string
+  unit_price: number
+  shipping: number
+  lead_days: number
+  payment_term: string
+  source_date: string | null
+  is_modified: boolean
+  is_chosen: boolean
+}
+
+export interface PurchaseOrder {
+  id: string
+  workspace_id: string
+  user_id: string
+  number: string
+  pr_id: string
+  quote_id: string
+  vendor_id: string
+  vendor_name: string
+  item_id: string
+  item_name: string
+  unit: string
+  qty_ordered: number
+  unit_price: number
+  shipping: number
+  total_amount: number
+  payment_term: string
+  date: string
+  eta_date: string
+  ship_to: string | null
+  receive_terms: string | null
+  voided_at: string | null
+  void_reason: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface PurchaseOrderInput {
+  date: string
+  eta_date: string
+  ship_to?: string | null
+  receive_terms?: string | null
 }

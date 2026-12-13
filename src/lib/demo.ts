@@ -9,16 +9,38 @@ import type {
   CategoryInput,
   DocType,
   PaymentMethod,
+  PrApprovalStatus,
+  ProcItem,
+  ProcItemInput,
+  PurchaseOrder,
+  PurchaseOrderInput,
+  PurchaseRequest,
+  PurchaseRequestInput,
+  Quote,
+  QuoteInput,
   Receipt,
   ReceiptInput,
+  StockLedgerEntry,
   Transaction,
   TransactionInput,
+  Vendor,
+  VendorInput,
+  VendorPrice,
+  VendorPriceInput,
   Workspace,
   WorkspaceKind,
   WorkspaceUpdateInput,
 } from '@/types'
 import { todayISO } from '@/utils/format'
 import { calculateReceiptTotals, nextDemoReceiptNumber } from '@/utils/receipt'
+import {
+  DEFAULT_PO_NUMBER_FORMAT,
+  calcQuoteTotal,
+  hasChosenQuoteChanged,
+  nextDemoProcNumber,
+  nextPoNumber,
+  validatePoNumberFormat,
+} from '@/utils/procurement'
 import seed from '@/data/demo-seed.json'
 
 const DEMO_KEY = 'keuanganku-demo'
@@ -95,6 +117,7 @@ function initialWorkspaces(): Workspace[] {
       signatory_title: null,
       default_doc_type: 'receipt',
       is_pkp: false,
+      po_number_format: DEFAULT_PO_NUMBER_FORMAT,
       archived_at: null,
       created_at: nowIso,
       updated_at: nowIso,
@@ -120,6 +143,7 @@ function initialWorkspaces(): Workspace[] {
       signatory_title: 'Direktur Operasional',
       default_doc_type: 'invoice',
       is_pkp: false,
+      po_number_format: DEFAULT_PO_NUMBER_FORMAT,
       archived_at: null,
       created_at: nowIso,
       updated_at: nowIso,
@@ -377,6 +401,465 @@ function initialReceipts(): Receipt[] {
   ]
 }
 
+interface DemoProcurementState {
+  vendors: Vendor[]
+  items: ProcItem[]
+  vendorPrices: VendorPrice[]
+  stockLedger: StockLedgerEntry[]
+  prs: PurchaseRequest[]
+  quotes: Quote[]
+  pos: PurchaseOrder[]
+}
+
+function initialDemoProcurement(): DemoProcurementState {
+  const ts = '2026-12-01T08:00:00.000Z'
+  const ws = DEMO_BUSINESS_WS_ID
+  const vendors: Vendor[] = [
+    {
+      id: 'V-01',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      name: 'CV Agro Mandiri Nusantara',
+      specialty: 'Pupuk & Bibit',
+      city: 'Bandung',
+      phone: '022-000-8812',
+      payment_term: 'Net 14',
+      archived_at: null,
+      created_at: ts,
+      updated_at: ts,
+    },
+    {
+      id: 'V-02',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      name: 'Toko Pupuk Subur Jaya',
+      specialty: 'Pupuk & Pestisida',
+      city: 'Subang',
+      phone: '0260-000-4410',
+      payment_term: 'Net 7',
+      archived_at: null,
+      created_at: ts,
+      updated_at: ts,
+    },
+    {
+      id: 'V-03',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      name: 'PT Tani Lestari Makmur',
+      specialty: 'Pupuk, Bibit & Alat',
+      city: 'Karawang',
+      phone: '0267-000-9901',
+      payment_term: 'Net 30',
+      archived_at: null,
+      created_at: ts,
+      updated_at: ts,
+    },
+    {
+      id: 'V-04',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      name: 'UD Benih Sejahtera',
+      specialty: 'Bibit & Alat',
+      city: 'Indramayu',
+      phone: '0234-000-2219',
+      payment_term: 'Net 7',
+      archived_at: null,
+      created_at: ts,
+      updated_at: ts,
+    },
+  ]
+
+  const items: ProcItem[] = [
+    {
+      id: 'BRG-01',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      name: 'Pupuk Urea 50 kg',
+      category_name: 'Pupuk & Bibit',
+      expense_category_id: 'b-pupuk',
+      unit: 'sak',
+      ref_price: 295000,
+      stock: 14,
+      archived_at: null,
+      created_at: ts,
+      updated_at: ts,
+    },
+    {
+      id: 'BRG-02',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      name: 'Pupuk NPK Phonska 50 kg',
+      category_name: 'Pupuk & Bibit',
+      expense_category_id: 'b-pupuk',
+      unit: 'sak',
+      ref_price: 340000,
+      stock: 9,
+      archived_at: null,
+      created_at: ts,
+      updated_at: ts,
+    },
+    {
+      id: 'BRG-03',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      name: 'Bibit Padi Inpari 32 (5 kg)',
+      category_name: 'Pupuk & Bibit',
+      expense_category_id: 'b-pupuk',
+      unit: 'pack',
+      ref_price: 75000,
+      stock: 22,
+      archived_at: null,
+      created_at: ts,
+      updated_at: ts,
+    },
+    {
+      id: 'BRG-04',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      name: 'Pestisida Organik 1 L',
+      category_name: 'Pestisida & Obat',
+      expense_category_id: 'b-pest',
+      unit: 'botol',
+      ref_price: 115000,
+      stock: 11,
+      archived_at: null,
+      created_at: ts,
+      updated_at: ts,
+    },
+    {
+      id: 'BRG-05',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      name: 'Sprayer Elektrik 16 L',
+      category_name: 'Alat Pertanian',
+      expense_category_id: 'b-alat',
+      unit: 'unit',
+      ref_price: 540000,
+      stock: 3,
+      archived_at: null,
+      created_at: ts,
+      updated_at: ts,
+    },
+    {
+      id: 'BRG-06',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      name: 'Cangkul Baja Gagang Kayu',
+      category_name: 'Alat Pertanian',
+      expense_category_id: 'b-alat',
+      unit: 'unit',
+      ref_price: 85000,
+      stock: 8,
+      archived_at: null,
+      created_at: ts,
+      updated_at: ts,
+    },
+  ]
+
+  const mkVp = (
+    id: string,
+    vendor_id: string,
+    item_id: string,
+    unit_price: number,
+    shipping: number,
+    lead_days: number,
+    effective_date: string,
+  ): VendorPrice => ({
+    id,
+    workspace_id: ws,
+    vendor_id,
+    item_id,
+    unit_price,
+    shipping,
+    lead_days,
+    effective_date,
+    history: [],
+    created_at: ts,
+    updated_at: ts,
+  })
+
+  // V-03 sengaja belum punya harga untuk BRG-02 (NPK) sesuai mockup
+  const vendorPrices: VendorPrice[] = [
+    mkVp('VP-1', 'V-01', 'BRG-01', 285000, 0, 2, '2026-12-01'),
+    mkVp('VP-2', 'V-01', 'BRG-02', 335000, 0, 2, '2026-12-01'),
+    mkVp('VP-3', 'V-01', 'BRG-03', 72000, 15000, 2, '2026-12-02'),
+    mkVp('VP-4', 'V-01', 'BRG-04', 115000, 0, 3, '2026-11-25'),
+    mkVp('VP-5', 'V-02', 'BRG-01', 295000, 50000, 3, '2026-12-01'),
+    mkVp('VP-6', 'V-02', 'BRG-02', 340000, 0, 3, '2026-12-01'),
+    mkVp('VP-7', 'V-02', 'BRG-04', 110000, 0, 2, '2026-11-27'),
+    mkVp('VP-8', 'V-02', 'BRG-06', 84000, 10000, 2, '2026-12-01'),
+    mkVp('VP-9', 'V-03', 'BRG-01', 310000, 0, 4, '2026-11-28'),
+    mkVp('VP-10', 'V-03', 'BRG-05', 545000, 25000, 5, '2026-12-01'),
+    mkVp('VP-11', 'V-03', 'BRG-06', 82000, 25000, 4, '2026-12-01'),
+    mkVp('VP-12', 'V-04', 'BRG-03', 70000, 20000, 3, '2026-12-04'),
+    mkVp('VP-13', 'V-04', 'BRG-05', 520000, 0, 2, '2026-12-04'),
+    mkVp('VP-14', 'V-04', 'BRG-06', 85000, 0, 2, '2026-12-04'),
+  ]
+
+  const stockLedger: StockLedgerEntry[] = [
+    {
+      id: 'STK-1',
+      workspace_id: ws,
+      item_id: 'BRG-04',
+      date: '2026-12-01',
+      delta: 8,
+      stock_before: 3,
+      stock_after: 11,
+      ref_type: 'grn',
+      ref_code: 'GRN-2026-013',
+      note: 'Penerimaan PO-2026-013',
+      created_at: ts,
+    },
+    {
+      id: 'STK-2',
+      workspace_id: ws,
+      item_id: 'BRG-01',
+      date: '2026-12-07',
+      delta: 9,
+      stock_before: 5,
+      stock_after: 14,
+      ref_type: 'grn',
+      ref_code: 'GRN-2026-014',
+      note: 'Penerimaan sebagian PO-2026-014',
+      created_at: ts,
+    },
+    {
+      id: 'STK-3',
+      workspace_id: ws,
+      item_id: 'BRG-05',
+      date: '2026-12-08',
+      delta: 3,
+      stock_before: 0,
+      stock_after: 3,
+      ref_type: 'grn',
+      ref_code: 'GRN-2026-015',
+      note: 'Penerimaan PO-2026-015',
+      created_at: ts,
+    },
+  ]
+
+  const prs: PurchaseRequest[] = [
+    {
+      id: 'PR-2026-016',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      number: 'PR-2026-016',
+      date: '2026-12-10',
+      item_id: 'BRG-03',
+      item_name: 'Bibit Padi Inpari 32 (5 kg)',
+      unit: 'pack',
+      qty: 15,
+      ref_price: 75000,
+      need_date: '2026-12-18',
+      requester: 'Pak Agus',
+      approver: 'Budi Santoso (Pemilik)',
+      note: 'Tanam Blok Selatan',
+      approval_status: 'pending',
+      approval_note: null,
+      approved_at: null,
+      reason_non_cheapest: null,
+      voided_at: null,
+      void_reason: null,
+      created_at: '2026-12-10T08:00:00.000Z',
+      updated_at: '2026-12-10T08:00:00.000Z',
+    },
+    {
+      id: 'PR-2026-015',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      number: 'PR-2026-015',
+      date: '2026-12-05',
+      item_id: 'BRG-05',
+      item_name: 'Sprayer Elektrik 16 L',
+      unit: 'unit',
+      qty: 4,
+      ref_price: 540000,
+      need_date: '2026-12-10',
+      requester: 'Rina',
+      approver: 'Budi Santoso (Pemilik)',
+      note: 'Ganti unit rusak',
+      approval_status: 'approved',
+      approval_note: null,
+      approved_at: '2026-12-05T10:00:00.000Z',
+      reason_non_cheapest: null,
+      voided_at: null,
+      void_reason: null,
+      created_at: '2026-12-05T08:00:00.000Z',
+      updated_at: '2026-12-05T10:00:00.000Z',
+    },
+    {
+      id: 'PR-2026-014',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      number: 'PR-2026-014',
+      date: '2026-12-03',
+      item_id: 'BRG-01',
+      item_name: 'Pupuk Urea 50 kg',
+      unit: 'sak',
+      qty: 10,
+      ref_price: 295000,
+      need_date: '2026-12-08',
+      requester: 'Pak Agus',
+      approver: 'Budi Santoso (Pemilik)',
+      note: 'Pemupukan Blok Utara',
+      approval_status: 'approved',
+      approval_note: null,
+      approved_at: '2026-12-04T08:00:00.000Z',
+      reason_non_cheapest: null,
+      voided_at: null,
+      void_reason: null,
+      created_at: '2026-12-03T08:00:00.000Z',
+      updated_at: '2026-12-04T08:00:00.000Z',
+    },
+    {
+      id: 'PR-2026-013',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      number: 'PR-2026-013',
+      date: '2026-11-28',
+      item_id: 'BRG-04',
+      item_name: 'Pestisida Organik 1 L',
+      unit: 'botol',
+      qty: 8,
+      ref_price: 115000,
+      need_date: '2026-12-02',
+      requester: 'Pak Agus',
+      approver: 'Rina Kartika (Kepala Operasional)',
+      note: 'Pengendalian hama',
+      approval_status: 'approved',
+      approval_note: null,
+      approved_at: '2026-11-28T10:00:00.000Z',
+      reason_non_cheapest: null,
+      voided_at: null,
+      void_reason: null,
+      created_at: '2026-11-28T08:00:00.000Z',
+      updated_at: '2026-11-28T10:00:00.000Z',
+    },
+  ]
+
+  const mkQ = (
+    id: string,
+    pr_id: string,
+    vendor_id: string,
+    vendor_name: string,
+    unit_price: number,
+    shipping: number,
+    lead_days: number,
+    payment_term: string,
+    source_date: string,
+    is_chosen: boolean,
+  ): Quote => ({
+    id,
+    workspace_id: ws,
+    pr_id,
+    vendor_id,
+    vendor_name,
+    unit_price,
+    shipping,
+    lead_days,
+    payment_term,
+    source_date,
+    is_modified: false,
+    is_chosen,
+    is_active: true,
+    created_at: ts,
+    updated_at: ts,
+  })
+
+  const quotes: Quote[] = [
+    mkQ('Q-14-1', 'PR-2026-014', 'V-01', 'CV Agro Mandiri Nusantara', 285000, 0, 2, 'Net 14', '2026-12-01', true),
+    mkQ('Q-14-2', 'PR-2026-014', 'V-02', 'Toko Pupuk Subur Jaya', 295000, 50000, 3, 'Net 7', '2026-12-01', false),
+    mkQ('Q-14-3', 'PR-2026-014', 'V-03', 'PT Tani Lestari Makmur', 310000, 0, 4, 'Net 30', '2026-11-28', false),
+    mkQ('Q-15-1', 'PR-2026-015', 'V-04', 'UD Benih Sejahtera', 520000, 0, 2, 'Net 7', '2026-12-04', true),
+    mkQ('Q-15-2', 'PR-2026-015', 'V-03', 'PT Tani Lestari Makmur', 545000, 25000, 5, 'Net 30', '2026-12-01', false),
+    mkQ('Q-13-1', 'PR-2026-013', 'V-02', 'Toko Pupuk Subur Jaya', 110000, 0, 2, 'Net 7', '2026-11-27', true),
+    mkQ('Q-13-2', 'PR-2026-013', 'V-01', 'CV Agro Mandiri Nusantara', 115000, 0, 3, 'Net 14', '2026-11-25', false),
+  ]
+
+  const pos: PurchaseOrder[] = [
+    {
+      id: 'PO-2026-015',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      number: 'PO-2026-015',
+      pr_id: 'PR-2026-015',
+      quote_id: 'Q-15-1',
+      vendor_id: 'V-04',
+      vendor_name: 'UD Benih Sejahtera',
+      item_id: 'BRG-05',
+      item_name: 'Sprayer Elektrik 16 L',
+      unit: 'unit',
+      qty_ordered: 4,
+      unit_price: 520000,
+      shipping: 0,
+      total_amount: 2080000,
+      payment_term: 'Net 7',
+      date: '2026-12-06',
+      eta_date: '2026-12-09',
+      ship_to: 'Gudang Utama CV Tani Makmur, Jl. Raya Persawahan No. 18, Subang',
+      receive_terms: 'Uji nyala pompa & baterai saat serah terima',
+      voided_at: null,
+      void_reason: null,
+      created_at: '2026-12-06T08:00:00.000Z',
+      updated_at: '2026-12-06T08:00:00.000Z',
+    },
+    {
+      id: 'PO-2026-014',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      number: 'PO-2026-014',
+      pr_id: 'PR-2026-014',
+      quote_id: 'Q-14-1',
+      vendor_id: 'V-01',
+      vendor_name: 'CV Agro Mandiri Nusantara',
+      item_id: 'BRG-01',
+      item_name: 'Pupuk Urea 50 kg',
+      unit: 'sak',
+      qty_ordered: 10,
+      unit_price: 285000,
+      shipping: 0,
+      total_amount: 2850000,
+      payment_term: 'Net 14',
+      date: '2026-12-05',
+      eta_date: '2026-12-08',
+      ship_to: 'Gudang Utama CV Tani Makmur, Jl. Raya Persawahan No. 18, Subang',
+      receive_terms: 'Periksa keutuhan karung saat bongkar; kemasan rusak dikembalikan',
+      voided_at: null,
+      void_reason: null,
+      created_at: '2026-12-05T08:00:00.000Z',
+      updated_at: '2026-12-05T08:00:00.000Z',
+    },
+    {
+      id: 'PO-2026-013',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      number: 'PO-2026-013',
+      pr_id: 'PR-2026-013',
+      quote_id: 'Q-13-1',
+      vendor_id: 'V-02',
+      vendor_name: 'Toko Pupuk Subur Jaya',
+      item_id: 'BRG-04',
+      item_name: 'Pestisida Organik 1 L',
+      unit: 'botol',
+      qty_ordered: 8,
+      unit_price: 110000,
+      shipping: 0,
+      total_amount: 880000,
+      payment_term: 'Net 7',
+      date: '2026-11-29',
+      eta_date: '2026-12-02',
+      ship_to: 'Gudang Utama CV Tani Makmur, Jl. Raya Persawahan No. 18, Subang',
+      receive_terms: 'Segel tutup botol harus utuh',
+      voided_at: null,
+      void_reason: null,
+      created_at: '2026-11-29T08:00:00.000Z',
+      updated_at: '2026-11-29T08:00:00.000Z',
+    },
+  ]
+
+  return { vendors, items, vendorPrices, stockLedger, prs, quotes, pos }
+}
+
 // ---------- In-memory reactive store ----------
 type Listener = () => void
 let workspaces: Workspace[] = initialWorkspaces()
@@ -384,6 +867,7 @@ let categories: Category[] = initialCategories()
 let transactions: Transaction[] = initialTransactions()
 let openings: Record<string, Record<string, number>> = initialOpenings()
 let receipts: Receipt[] = initialReceipts()
+let procurement: DemoProcurementState = initialDemoProcurement()
 const listeners = new Set<Listener>()
 
 function emit(): void {
@@ -396,6 +880,7 @@ export function resetDemoStore(): void {
   transactions = initialTransactions()
   openings = initialOpenings()
   receipts = initialReceipts()
+  procurement = initialDemoProcurement()
   emit()
 }
 
@@ -415,9 +900,17 @@ export function demoUpdateWorkspace(
   id: string,
   patch: WorkspaceUpdateInput,
 ): void {
+  let cleanPatch = patch
+  if (patch.po_number_format !== undefined) {
+    const check = validatePoNumberFormat(patch.po_number_format ?? '')
+    if (!check.valid) {
+      throw new Error(check.error ?? 'Format nomor PO tidak valid.')
+    }
+    cleanPatch = { ...patch, po_number_format: check.value }
+  }
   const nowIso = new Date().toISOString()
   workspaces = workspaces.map((w) =>
-    w.id === id ? { ...w, ...patch, updated_at: nowIso } : w,
+    w.id === id ? { ...w, ...cleanPatch, updated_at: nowIso } : w,
   )
   emit()
 }
@@ -694,6 +1187,18 @@ export function demoCreateReceipt(
     throw new Error('Total nota harus lebih dari 0.')
   }
 
+  let cashReceived: number | null = null
+  if (input.payment_method === 'cash' && input.cash_received != null) {
+    const rounded = Math.round(Number(input.cash_received))
+    if (!Number.isFinite(rounded) || rounded < 0) {
+      throw new Error('Uang diterima tidak boleh negatif.')
+    }
+    if (input.status === 'paid' && rounded < totals.total) {
+      throw new Error('Uang diterima kurang dari total nota.')
+    }
+    cashReceived = rounded
+  }
+
   const existingNumbers = receipts
     .filter((r) => r.workspace_id === workspaceId)
     .map((r) => r.number)
@@ -739,6 +1244,7 @@ export function demoCreateReceipt(
     customer_tax_id:
       input.doc_type === 'invoice' ? input.customer_tax_id?.trim() || null : null,
     note: input.note?.trim() || null,
+    cash_received: cashReceived,
     transaction_id: txId,
     paid_at: input.status === 'paid' ? nowIso : null,
     voided_at: null,
@@ -799,6 +1305,10 @@ export function demoMarkReceiptPaid(
           ...x,
           status: 'paid',
           paid_at: nowIso,
+          cash_received:
+            x.cash_received != null && x.cash_received < totals.total
+              ? null
+              : (x.cash_received ?? null),
           transaction_id: txId,
           updated_at: nowIso,
         }
@@ -831,6 +1341,590 @@ export function demoVoidReceipt(receiptId: string, reason: string): void {
           }
         : t,
     )
+  }
+  emit()
+}
+
+// ---------- Procurement (Fase 3 Demo) ----------
+export function getDemoProcurement(workspaceId: string): DemoProcurementState {
+  if (workspaceId !== DEMO_BUSINESS_WS_ID) {
+    return {
+      vendors: [],
+      items: [],
+      vendorPrices: [],
+      stockLedger: [],
+      prs: [],
+      quotes: [],
+      pos: [],
+    }
+  }
+  return {
+    vendors: procurement.vendors.map((v) => ({ ...v })),
+    items: procurement.items.map((it) => ({ ...it })),
+    vendorPrices: procurement.vendorPrices.map((vp) => ({
+      ...vp,
+      history: [...vp.history],
+    })),
+    stockLedger: procurement.stockLedger.map((s) => ({ ...s })),
+    prs: [...procurement.prs],
+    quotes: [...procurement.quotes],
+    pos: [...procurement.pos],
+  }
+}
+
+export function demoCreateVendor(workspaceId: string, input: VendorInput): string {
+  const ws = workspaces.find((w) => w.id === workspaceId)
+  if (!ws || ws.kind !== 'business') {
+    throw new Error('Vendor hanya bisa dibuat di buku Bisnis.')
+  }
+  const name = input.name.trim()
+  if (!name) throw new Error('Nama vendor wajib diisi.')
+  const nowIso = new Date().toISOString()
+  const id = uid()
+  const created: Vendor = {
+    id,
+    workspace_id: workspaceId,
+    user_id: 'demo-user',
+    name,
+    specialty: input.specialty?.trim() || null,
+    city: input.city?.trim() || null,
+    phone: input.phone?.trim() || null,
+    payment_term: input.payment_term.trim() || 'Net 14',
+    archived_at: null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  }
+  procurement = { ...procurement, vendors: [created, ...procurement.vendors] }
+  emit()
+  return id
+}
+
+export function demoUpdateVendor(vendorId: string, input: VendorInput): void {
+  const name = input.name.trim()
+  if (!name) throw new Error('Nama vendor wajib diisi.')
+  const nowIso = new Date().toISOString()
+  procurement = {
+    ...procurement,
+    vendors: procurement.vendors.map((v) =>
+      v.id === vendorId
+        ? {
+            ...v,
+            name,
+            specialty: input.specialty?.trim() || null,
+            city: input.city?.trim() || null,
+            phone: input.phone?.trim() || null,
+            payment_term: input.payment_term.trim() || 'Net 14',
+            updated_at: nowIso,
+          }
+        : v,
+    ),
+  }
+  emit()
+}
+
+export function demoArchiveVendor(vendorId: string): void {
+  const nowIso = new Date().toISOString()
+  procurement = {
+    ...procurement,
+    vendors: procurement.vendors.map((v) =>
+      v.id === vendorId ? { ...v, archived_at: nowIso, updated_at: nowIso } : v,
+    ),
+  }
+  emit()
+}
+
+export function demoRestoreVendor(vendorId: string): void {
+  const nowIso = new Date().toISOString()
+  procurement = {
+    ...procurement,
+    vendors: procurement.vendors.map((v) =>
+      v.id === vendorId ? { ...v, archived_at: null, updated_at: nowIso } : v,
+    ),
+  }
+  emit()
+}
+
+export function demoUpsertVendorPrice(
+  workspaceId: string,
+  input: VendorPriceInput,
+): string {
+  const vendor = procurement.vendors.find(
+    (v) => v.id === input.vendor_id && v.workspace_id === workspaceId,
+  )
+  const item = procurement.items.find(
+    (it) => it.id === input.item_id && it.workspace_id === workspaceId,
+  )
+  if (!vendor || !item) {
+    throw new Error('Vendor atau barang tidak ditemukan di buku ini.')
+  }
+  const unitPrice = Math.round(Number(input.unit_price))
+  if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
+    throw new Error('Harga satuan harus lebih dari 0.')
+  }
+  const shipping = Math.round(Number(input.shipping) || 0)
+  if (!Number.isFinite(shipping) || shipping < 0) {
+    throw new Error('Ongkir tidak boleh negatif.')
+  }
+  const leadDays = Math.max(1, Math.round(Number(input.lead_days) || 2))
+  const effDate = input.effective_date?.trim()
+  if (!effDate || !/^\d{4}-\d{2}-\d{2}$/.test(effDate)) {
+    throw new Error('Tanggal berlaku wajib diisi.')
+  }
+
+  const nowIso = new Date().toISOString()
+  const existing = procurement.vendorPrices.find(
+    (vp) => vp.vendor_id === input.vendor_id && vp.item_id === input.item_id,
+  )
+  if (existing) {
+    const nextHist = [
+      ...existing.history,
+      {
+        unit_price: existing.unit_price,
+        shipping: existing.shipping,
+        lead_days: existing.lead_days,
+        effective_date: existing.effective_date,
+      },
+    ]
+    procurement = {
+      ...procurement,
+      vendorPrices: procurement.vendorPrices.map((vp) =>
+        vp.id === existing.id
+          ? {
+              ...vp,
+              unit_price: unitPrice,
+              shipping,
+              lead_days: leadDays,
+              effective_date: effDate,
+              history: nextHist,
+              updated_at: nowIso,
+            }
+          : vp,
+      ),
+    }
+    emit()
+    return existing.id
+  }
+
+  const id = uid()
+  const created: VendorPrice = {
+    id,
+    workspace_id: workspaceId,
+    vendor_id: input.vendor_id,
+    item_id: input.item_id,
+    unit_price: unitPrice,
+    shipping,
+    lead_days: leadDays,
+    effective_date: effDate,
+    history: [],
+    created_at: nowIso,
+    updated_at: nowIso,
+  }
+  procurement = {
+    ...procurement,
+    vendorPrices: [...procurement.vendorPrices, created],
+  }
+  emit()
+  return id
+}
+
+export function demoCreateItem(workspaceId: string, input: ProcItemInput): string {
+  const ws = workspaces.find((w) => w.id === workspaceId)
+  if (!ws || ws.kind !== 'business') {
+    throw new Error('Barang hanya bisa dibuat di buku Bisnis.')
+  }
+  const name = input.name.trim()
+  if (!name) throw new Error('Nama barang wajib diisi.')
+  const refPrice = Math.round(Number(input.ref_price))
+  if (!Number.isFinite(refPrice) || refPrice <= 0) {
+    throw new Error('Harga acuan harus lebih dari 0.')
+  }
+  const stock = Math.round((Number(input.stock) || 0) * 100) / 100
+  if (!Number.isFinite(stock) || stock < 0) {
+    throw new Error('Stok awal tidak boleh negatif.')
+  }
+  const nowIso = new Date().toISOString()
+  const id = uid()
+  const created: ProcItem = {
+    id,
+    workspace_id: workspaceId,
+    user_id: 'demo-user',
+    name,
+    category_name: input.category_name.trim() || 'Operasional',
+    expense_category_id: input.expense_category_id ?? null,
+    unit: input.unit.trim() || 'unit',
+    ref_price: refPrice,
+    stock,
+    archived_at: null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  }
+  const ledgerNext =
+    stock > 0
+      ? [
+          ...procurement.stockLedger,
+          {
+            id: uid(),
+            workspace_id: workspaceId,
+            item_id: id,
+            date: todayISO(),
+            delta: stock,
+            stock_before: 0,
+            stock_after: stock,
+            ref_type: 'opening',
+            ref_code: 'STOK-AWAL',
+            note: 'Stok awal barang',
+            created_at: nowIso,
+          },
+        ]
+      : procurement.stockLedger
+
+  procurement = {
+    ...procurement,
+    items: [created, ...procurement.items],
+    stockLedger: ledgerNext,
+  }
+  emit()
+  return id
+}
+
+export function demoUpdateItem(
+  itemId: string,
+  input: Omit<ProcItemInput, 'stock'>,
+): void {
+  const name = input.name.trim()
+  if (!name) throw new Error('Nama barang wajib diisi.')
+  const refPrice = Math.round(Number(input.ref_price))
+  if (!Number.isFinite(refPrice) || refPrice <= 0) {
+    throw new Error('Harga acuan harus lebih dari 0.')
+  }
+  const nowIso = new Date().toISOString()
+  procurement = {
+    ...procurement,
+    items: procurement.items.map((it) =>
+      it.id === itemId
+        ? {
+            ...it,
+            name,
+            category_name: input.category_name.trim() || 'Operasional',
+            expense_category_id: input.expense_category_id ?? null,
+            unit: input.unit.trim() || 'unit',
+            ref_price: refPrice,
+            updated_at: nowIso,
+          }
+        : it,
+    ),
+  }
+  emit()
+}
+
+export function demoArchiveItem(itemId: string): void {
+  const nowIso = new Date().toISOString()
+  procurement = {
+    ...procurement,
+    items: procurement.items.map((it) =>
+      it.id === itemId ? { ...it, archived_at: nowIso, updated_at: nowIso } : it,
+    ),
+  }
+  emit()
+}
+
+export function demoRestoreItem(itemId: string): void {
+  const nowIso = new Date().toISOString()
+  procurement = {
+    ...procurement,
+    items: procurement.items.map((it) =>
+      it.id === itemId ? { ...it, archived_at: null, updated_at: nowIso } : it,
+    ),
+  }
+  emit()
+}
+
+export function demoCreatePr(
+  workspaceId: string,
+  input: PurchaseRequestInput,
+): string {
+  const ws = workspaces.find((w) => w.id === workspaceId)
+  if (!ws || ws.kind !== 'business') {
+    throw new Error('Permintaan hanya bisa dibuat di buku Bisnis.')
+  }
+  const item = procurement.items.find(
+    (it) => it.id === input.item_id && it.workspace_id === workspaceId && !it.archived_at,
+  )
+  if (!item) throw new Error('Barang aktif tidak ditemukan.')
+  const qty = Math.round(Number(input.qty) * 100) / 100
+  if (!Number.isFinite(qty) || qty <= 0) {
+    throw new Error('Jumlah permintaan harus lebih dari 0.')
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date?.trim() || '')) {
+    throw new Error('Tanggal permintaan wajib diisi.')
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.need_date?.trim() || '')) {
+    throw new Error('Tanggal butuh wajib diisi.')
+  }
+  if (input.need_date.trim() < input.date.trim()) {
+    throw new Error('Tanggal butuh tidak boleh sebelum tanggal permintaan.')
+  }
+  if (!input.requester.trim() || !input.approver.trim()) {
+    throw new Error('Peminta dan penyetuju wajib diisi.')
+  }
+
+  const number = nextDemoProcNumber(
+    procurement.prs.map((p) => p.number),
+    'PR',
+    input.date,
+  )
+  const nowIso = new Date().toISOString()
+  const id = uid()
+  const created: PurchaseRequest = {
+    id,
+    workspace_id: workspaceId,
+    user_id: 'demo-user',
+    number,
+    date: input.date.trim(),
+    item_id: item.id,
+    item_name: item.name,
+    unit: item.unit,
+    qty,
+    ref_price: item.ref_price,
+    need_date: input.need_date.trim(),
+    requester: input.requester.trim(),
+    approver: input.approver.trim(),
+    note: input.note?.trim() || null,
+    approval_status: 'pending',
+    approval_note: null,
+    approved_at: null,
+    reason_non_cheapest: null,
+    voided_at: null,
+    void_reason: null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  }
+  procurement = { ...procurement, prs: [created, ...procurement.prs] }
+  emit()
+  return id
+}
+
+export function demoSaveQuotes(
+  prId: string,
+  quotesInput: QuoteInput[],
+  reasonNonCheapest: string | null,
+): void {
+  const pr = procurement.prs.find((p) => p.id === prId)
+  if (!pr || pr.voided_at) throw new Error('Permintaan tidak ditemukan atau dibatalkan.')
+  if (procurement.pos.some((po) => po.pr_id === prId && !po.voided_at)) {
+    throw new Error('Penawaran terkunci karena PO sudah terbit.')
+  }
+  if (!quotesInput || quotesInput.length === 0) {
+    throw new Error('Minimal satu vendor harus punya harga penawaran.')
+  }
+
+  const validRows = quotesInput.map((q) => {
+    const v = procurement.vendors.find(
+      (x) => x.id === q.vendor_id && x.workspace_id === pr.workspace_id,
+    )
+    if (!v) throw new Error('Vendor bukan milik buku ini.')
+    const price = Math.round(Number(q.unit_price))
+    if (!Number.isFinite(price) || price <= 0) {
+      throw new Error('Harga satuan penawaran harus lebih dari 0.')
+    }
+    const ship = Math.max(0, Math.round(Number(q.shipping) || 0))
+    return { q, v, price, ship }
+  })
+
+  const chosenRows = validRows.filter((r) => r.q.is_chosen)
+  if (chosenRows.length !== 1) {
+    throw new Error('Pilih tepat satu vendor pemenang.')
+  }
+  const minTotal = Math.min(
+    ...validRows.map((r) => calcQuoteTotal(pr.qty, r.price, r.ship)),
+  )
+  const chosenTotal = calcQuoteTotal(
+    pr.qty,
+    chosenRows[0].price,
+    chosenRows[0].ship,
+  )
+  const cleanReason = reasonNonCheapest?.trim() || ''
+  if (chosenTotal > minTotal && !cleanReason) {
+    throw new Error('Alasan wajib diisi bila tidak memilih total termurah.')
+  }
+
+  const nowIso = new Date().toISOString()
+  const prevChosen = procurement.quotes.find(
+    (x) => x.pr_id === prId && x.is_active && x.is_chosen,
+  )
+  const chosenChanged = hasChosenQuoteChanged(pr.qty, prevChosen, chosenRows[0].q)
+  const shouldResetApproval =
+    chosenChanged &&
+    (pr.approval_status === 'approved' || pr.approval_status === 'rejected')
+
+  const others = procurement.quotes.filter((x) => x.pr_id !== prId)
+  const replaced: Quote[] = validRows.map(({ q, v, price, ship }) => ({
+    id: uid(),
+    workspace_id: pr.workspace_id,
+    pr_id: prId,
+    vendor_id: v.id,
+    vendor_name: v.name,
+    unit_price: price,
+    shipping: ship,
+    lead_days: Math.max(1, Math.round(Number(q.lead_days) || 2)),
+    payment_term: q.payment_term || v.payment_term,
+    source_date: q.source_date,
+    is_modified: q.is_modified,
+    is_chosen: q.is_chosen,
+    is_active: true,
+    created_at: nowIso,
+    updated_at: nowIso,
+  }))
+
+  procurement = {
+    ...procurement,
+    quotes: [...others, ...replaced],
+    prs: procurement.prs.map((p) =>
+      p.id === prId
+        ? {
+            ...p,
+            reason_non_cheapest: chosenTotal > minTotal ? cleanReason : null,
+            approval_status: shouldResetApproval ? 'pending' : p.approval_status,
+            approved_at: shouldResetApproval ? null : p.approved_at,
+            approval_note: shouldResetApproval ? null : p.approval_note,
+            updated_at: nowIso,
+          }
+        : p,
+    ),
+  }
+  emit()
+}
+
+export function demoDecidePr(
+  prId: string,
+  decision: Extract<PrApprovalStatus, 'approved' | 'rejected'>,
+  note?: string | null,
+): void {
+  const pr = procurement.prs.find((p) => p.id === prId)
+  if (!pr || pr.voided_at) throw new Error('Permintaan tidak ditemukan.')
+  if (procurement.pos.some((po) => po.pr_id === prId && !po.voided_at)) {
+    throw new Error('Status persetujuan terkunci karena PO sudah terbit.')
+  }
+  if (
+    decision === 'approved' &&
+    !procurement.quotes.some((q) => q.pr_id === prId && q.is_active && q.is_chosen)
+  ) {
+    throw new Error('Pilih vendor di tahap Penawaran sebelum menyetujui.')
+  }
+  const nowIso = new Date().toISOString()
+  procurement = {
+    ...procurement,
+    prs: procurement.prs.map((p) =>
+      p.id === prId
+        ? {
+            ...p,
+            approval_status: decision,
+            approval_note: note?.trim() || null,
+            approved_at: nowIso,
+            updated_at: nowIso,
+          }
+        : p,
+    ),
+  }
+  emit()
+}
+
+export function demoIssuePo(prId: string, input: PurchaseOrderInput): string {
+  const pr = procurement.prs.find((p) => p.id === prId)
+  if (!pr || pr.voided_at) throw new Error('Permintaan tidak ditemukan.')
+
+  // Idempoten: klik 2x tidak membuat PO kedua
+  const existing = procurement.pos.find(
+    (po) => po.pr_id === prId && !po.voided_at,
+  )
+  if (existing) return existing.id
+
+  if (pr.approval_status !== 'approved') {
+    throw new Error('Permintaan harus disetujui sebelum menerbitkan PO.')
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.date?.trim() || '')) {
+    throw new Error('Tanggal PO wajib diisi.')
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test(input.eta_date?.trim() || '')) {
+    throw new Error('Target tiba PO wajib diisi.')
+  }
+  if (input.eta_date.trim() < input.date.trim()) {
+    throw new Error('Target tiba tidak boleh sebelum tanggal PO.')
+  }
+
+  const chosen = procurement.quotes.find(
+    (q) => q.pr_id === prId && q.is_active && q.is_chosen,
+  )
+  if (!chosen) {
+    throw new Error('Pilih vendor di tahap Penawaran sebelum menerbitkan PO.')
+  }
+
+  const ws = workspaces.find((w) => w.id === pr.workspace_id)
+  const wsPos = procurement.pos.filter((p) => p.workspace_id === pr.workspace_id)
+  const number = nextPoNumber(wsPos, input.date, ws?.po_number_format)
+  const totalAmount = calcQuoteTotal(pr.qty, chosen.unit_price, chosen.shipping)
+  const nowIso = new Date().toISOString()
+  const id = uid()
+  const created: PurchaseOrder = {
+    id,
+    workspace_id: pr.workspace_id,
+    user_id: 'demo-user',
+    number,
+    pr_id: pr.id,
+    quote_id: chosen.id,
+    vendor_id: chosen.vendor_id,
+    vendor_name: chosen.vendor_name,
+    item_id: pr.item_id,
+    item_name: pr.item_name,
+    unit: pr.unit,
+    qty_ordered: pr.qty,
+    unit_price: chosen.unit_price,
+    shipping: chosen.shipping,
+    total_amount: totalAmount,
+    payment_term: chosen.payment_term,
+    date: input.date.trim(),
+    eta_date: input.eta_date.trim(),
+    ship_to: input.ship_to?.trim() || null,
+    receive_terms: input.receive_terms?.trim() || null,
+    voided_at: null,
+    void_reason: null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  }
+  procurement = { ...procurement, pos: [created, ...procurement.pos] }
+  emit()
+  return id
+}
+
+export function demoVoidPr(prId: string, reason: string): void {
+  const clean = reason.trim()
+  if (!clean) throw new Error('Alasan pembatalan wajib diisi.')
+  if (procurement.pos.some((po) => po.pr_id === prId && !po.voided_at)) {
+    throw new Error('Batalkan PO terlebih dahulu sebelum membatalkan permintaan.')
+  }
+  const nowIso = new Date().toISOString()
+  procurement = {
+    ...procurement,
+    prs: procurement.prs.map((p) =>
+      p.id === prId && !p.voided_at
+        ? { ...p, voided_at: nowIso, void_reason: clean, updated_at: nowIso }
+        : p,
+    ),
+  }
+  emit()
+}
+
+export function demoVoidPo(poId: string, reason: string): void {
+  const clean = reason.trim()
+  if (!clean) throw new Error('Alasan pembatalan wajib diisi.')
+  const nowIso = new Date().toISOString()
+  procurement = {
+    ...procurement,
+    pos: procurement.pos.map((po) =>
+      po.id === poId && !po.voided_at
+        ? { ...po, voided_at: nowIso, void_reason: clean, updated_at: nowIso }
+        : po,
+    ),
   }
   emit()
 }

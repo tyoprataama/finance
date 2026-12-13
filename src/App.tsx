@@ -12,6 +12,9 @@ import CategoriesPage from '@/pages/Categories'
 import ImportExportPage from '@/pages/ImportExport'
 import ReceiptsPage from '@/pages/Receipts'
 import BusinessProfilePage from '@/pages/BusinessProfile'
+import VendorsPage from '@/pages/Vendors'
+import ItemsPage from '@/pages/Items'
+import ProcurementPage from '@/pages/Procurement'
 import SettingsPage from '@/pages/Settings'
 import NotFoundPage from '@/pages/NotFound'
 
@@ -55,6 +58,9 @@ export default function App() {
           <Route path="nota" element={<ReceiptsPage />} />
           <Route path="kategori" element={<CategoriesPage />} />
           <Route path="usaha" element={<BusinessProfilePage />} />
+          <Route path="pengadaan" element={<ProcurementPage />} />
+          <Route path="vendor" element={<VendorsPage />} />
+          <Route path="barang" element={<ItemsPage />} />
           <Route path="impor-ekspor" element={<ImportExportPage />} />
           <Route path="pengaturan" element={<SettingsPage />} />
         </Route>

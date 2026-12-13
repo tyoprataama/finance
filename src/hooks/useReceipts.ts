@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/context/AuthContext'
+import { calculateReceiptTotals } from '@/utils/receipt'
 import type { Receipt, ReceiptInput } from '@/types'
 import {
   demoCreateReceipt,
@@ -54,6 +55,7 @@ export function useReceipts(
         ...r,
         discount: Number(r.discount),
         tax_rate: Number(r.tax_rate),
+        cash_received: r.cash_received != null ? Number(r.cash_received) : null,
         items: [...(r.items ?? [])]
           .sort((a, b) => a.position - b.position)
           .map((it) => ({
@@ -77,7 +79,7 @@ export function useReceipts(
 
   async function createReceipt(
     input: ReceiptInput,
-  ): Promise<{ id: string | null; error: string | null }> {
+  ): Promise<{ id: string | null; error: string | null; warning?: string | null }> {
     if (!workspaceId || !enabled) {
       return { id: null, error: 'Nota hanya tersedia di buku Bisnis.' }
     }
@@ -92,6 +94,26 @@ export function useReceipts(
         }
       }
     }
+
+    const totals = calculateReceiptTotals(
+      input.items,
+      input.discount,
+      input.tax_rate,
+      input.doc_type,
+    )
+    const cashReceived =
+      input.payment_method === 'cash' && input.cash_received != null
+        ? Math.round(Number(input.cash_received))
+        : null
+    if (cashReceived != null) {
+      if (!Number.isFinite(cashReceived) || cashReceived < 0) {
+        return { id: null, error: 'Uang diterima tidak boleh negatif.' }
+      }
+      if (input.status === 'paid' && cashReceived < totals.total) {
+        return { id: null, error: 'Uang diterima kurang dari total nota.' }
+      }
+    }
+
     const { data, error: err } = await supabase.rpc('finance_create_receipt', {
       p_workspace_id: workspaceId,
       p_doc_type: input.doc_type,
@@ -113,8 +135,37 @@ export function useReceipts(
       })),
     })
     if (err) return { id: null, error: err.message }
+
+    const receiptId = (data as string) ?? null
+    if (receiptId && cashReceived != null) {
+      const { error: cashErr } = await supabase.rpc(
+        'finance_set_receipt_cash_received',
+        {
+          p_receipt_id: receiptId,
+          p_cash_received: cashReceived,
+        },
+      )
+      if (cashErr) {
+        const msg = cashErr.message ?? ''
+        const missingMigration =
+          cashErr.code === '42883' ||
+          cashErr.code === 'PGRST202' ||
+          /could not find the function|does not exist/i.test(msg)
+        await load()
+        if (missingMigration) {
+          return {
+            id: receiptId,
+            error: null,
+            warning:
+              'Nota tersimpan, namun uang diterima membutuhkan Migrasi 04.',
+          }
+        }
+        return { id: receiptId, error: msg }
+      }
+    }
+
     await load()
-    return { id: (data as string) ?? null, error: null }
+    return { id: receiptId, error: null }
   }
 
   async function markReceiptPaid(id: string): Promise<string | null> {

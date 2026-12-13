@@ -13,6 +13,7 @@ import {
   todayISO,
 } from '@/utils/format'
 import {
+  calculateCashChange,
   calculateReceiptTotals,
   nextDemoReceiptNumber,
   parseQtyInput,
@@ -106,6 +107,7 @@ export default function ReceiptsPage() {
   const [taxRate, setTaxRate] = useState(activeWorkspace?.is_pkp ? '11' : '0')
   const [discRaw, setDiscRaw] = useState('0')
   const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>('transfer')
+  const [cashReceivedRaw, setCashReceivedRaw] = useState('')
   const [items, setItems] = useState<DraftReceiptItem[]>(() => [
     defaultDraftItem(activeWorkspace?.default_doc_type ?? 'invoice'),
   ])
@@ -184,6 +186,21 @@ export default function ReceiptsPage() {
     [items],
   )
 
+  const liveTaxRate = docType === 'invoice' && isPkp ? Number(taxRate) || 0 : 0
+  const liveTotals = useMemo(
+    () => calculateReceiptTotals(liveItems, liveDiscount, liveTaxRate, docType),
+    [liveItems, liveDiscount, liveTaxRate, docType],
+  )
+  const parsedCash =
+    paymentMethod === 'cash' && cashReceivedRaw.trim() !== ''
+      ? parseNominalInput(cashReceivedRaw, true)
+      : null
+  const liveCashReceived =
+    paymentMethod === 'cash' && parsedCash && parsedCash.valid
+      ? parsedCash.value
+      : null
+  const liveCashInfo = calculateCashChange(liveTotals.total, liveCashReceived)
+
   function openCreateDialog() {
     const today = todayISO()
     const nextDoc = activeWorkspace?.default_doc_type ?? 'invoice'
@@ -197,6 +214,7 @@ export default function ReceiptsPage() {
     setTaxRate(isPkp ? '11' : '0')
     setDiscRaw('0')
     setPaymentMethod('transfer')
+    setCashReceivedRaw('')
     setItems([defaultDraftItem(nextDoc)])
     setFormErr(null)
     setMobPreviewOpen(false)
@@ -282,10 +300,24 @@ export default function ReceiptsPage() {
       return
     }
 
+    let cashReceived: number | null = null
+    if (paymentMethod === 'cash' && cashReceivedRaw.trim() !== '') {
+      const parsed = parseNominalInput(cashReceivedRaw, true)
+      if (!parsed.valid) {
+        setFormErr(`Uang diterima: ${parsed.error ?? 'Nominal tidak valid.'}`)
+        return
+      }
+      if (status === 'paid' && parsed.value < totals.total) {
+        setFormErr('Uang diterima kurang dari total nota.')
+        return
+      }
+      cashReceived = parsed.value
+    }
+
     setSaving(true)
     const cleanDate = date.trim()
     const cleanDue = dueDate.trim() || null
-    const { error } = await createReceipt({
+    const { error, warning } = await createReceipt({
       doc_type: docType,
       date: cleanDate,
       customer_name: customerName.trim() || 'Pelanggan Umum',
@@ -296,6 +328,7 @@ export default function ReceiptsPage() {
       due_date: docType === 'invoice' ? cleanDue : null,
       customer_address: docType === 'invoice' ? customerAddr.trim() || null : null,
       customer_tax_id: docType === 'invoice' ? customerTax.trim() || null : null,
+      cash_received: cashReceived,
       items: cleanItems,
     })
     setSaving(false)
@@ -304,11 +337,15 @@ export default function ReceiptsPage() {
       return
     }
     setCreateOpen(false)
-    toast.success(
-      status === 'paid'
-        ? 'Nota tersimpan dan pemasukan tercatat.'
-        : 'Nota belum lunas tersimpan.',
-    )
+    if (warning) {
+      toast.warning(warning)
+    } else {
+      toast.success(
+        status === 'paid'
+          ? 'Nota tersimpan dan pemasukan tercatat.'
+          : 'Nota belum lunas tersimpan.',
+      )
+    }
   }
 
   async function handleMarkPaid(r: Receipt) {
@@ -814,7 +851,12 @@ export default function ReceiptsPage() {
                   <Label htmlFor="rec-method">Metode bayar</Label>
                   <Select
                     value={paymentMethod}
-                    onValueChange={(v) => setPaymentMethod(v as PaymentMethod)}
+                    onValueChange={(v) => {
+                      const next = v as PaymentMethod
+                      setPaymentMethod(next)
+                      if (next !== 'cash') setCashReceivedRaw('')
+                      if (formErr) setFormErr(null)
+                    }}
                   >
                     <SelectTrigger id="rec-method">
                       <SelectValue />
@@ -828,6 +870,64 @@ export default function ReceiptsPage() {
                   </Select>
                 </div>
               </div>
+
+              {paymentMethod === 'cash' && (
+                <div className="space-y-1.5 rounded-lg border border-border bg-muted/30 p-3">
+                  <div className="flex items-center justify-between gap-2">
+                    <Label htmlFor="rec-cash-received">Uang diterima (Rp)</Label>
+                    <span className="text-xs text-muted-foreground tabular-nums">
+                      Total: {formatIDR(liveTotals.total)}
+                    </span>
+                  </div>
+                  <div className="relative">
+                    <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs font-medium text-muted-foreground">
+                      Rp
+                    </span>
+                    <Input
+                      id="rec-cash-received"
+                      type="text"
+                      inputMode="decimal"
+                      value={cashReceivedRaw}
+                      onChange={(e) => {
+                        setCashReceivedRaw(formatNominalDraft(e.target.value))
+                        if (formErr) setFormErr(null)
+                      }}
+                      placeholder="Kosong = uang pas"
+                      className="bg-background pl-9 tabular-nums"
+                    />
+                  </div>
+                  {parsedCash && !parsedCash.valid ? (
+                    <p className="text-xs font-medium text-expense-foreground">
+                      {parsedCash.error}
+                    </p>
+                  ) : liveCashInfo.cashReceived != null ? (
+                    <div className="flex items-center justify-between text-xs tabular-nums">
+                      <span className="text-muted-foreground">
+                        {liveCashInfo.isShort ? 'Kurang' : 'Kembalian'}
+                      </span>
+                      <span
+                        className={
+                          liveCashInfo.isShort
+                            ? 'font-semibold text-expense-foreground'
+                            : liveCashInfo.change > 0
+                              ? 'font-semibold text-income-foreground'
+                              : 'font-medium text-muted-foreground'
+                        }
+                      >
+                        {liveCashInfo.isShort
+                          ? formatIDR(liveCashInfo.shortage)
+                          : liveCashInfo.change > 0
+                            ? formatIDR(liveCashInfo.change)
+                            : 'Uang pas'}
+                      </span>
+                    </div>
+                  ) : (
+                    <p className="text-[11px] text-muted-foreground">
+                      Kosongkan bila uang pas.
+                    </p>
+                  )}
+                </div>
+              )}
 
               <Tabs
                 value={status}
@@ -864,7 +964,8 @@ export default function ReceiptsPage() {
                   payment_method: paymentMethod,
                   status,
                   discount: liveDiscount,
-                  tax_rate: docType === 'invoice' && isPkp ? Number(taxRate) || 0 : 0,
+                  tax_rate: liveTaxRate,
+                  cash_received: liveCashReceived,
                   items: liveItems,
                 }}
               />

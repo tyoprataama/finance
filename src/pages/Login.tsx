@@ -1,7 +1,7 @@
 import { useState, type FormEvent } from 'react'
 import { Wallet, Loader2, Eye, Sun, Moon } from 'lucide-react'
 import { motion } from 'framer-motion'
-import { useAuth } from '@/context/AuthContext'
+import { ALLOW_SIGNUP, useAuth } from '@/context/AuthContext'
 import { useTheme } from '@/context/ThemeContext'
 import { isSupabaseConfigured } from '@/lib/supabase'
 import { Button } from '@/components/ui/button'
@@ -19,6 +19,7 @@ export default function Login() {
   const ThemeIcon = theme === 'dark' ? Sun : Moon
 
   const [mode, setMode] = useState<AuthMode>('signin')
+  const activeMode: AuthMode = ALLOW_SIGNUP ? mode : 'signin'
   const [email, setEmail] = useState('')
   const [password, setPassword] = useState('')
   const [error, setError] = useState<string | null>(null)
@@ -36,7 +37,7 @@ export default function Login() {
       return
     }
     setLoading(true)
-    if (mode === 'signin') {
+    if (!ALLOW_SIGNUP || activeMode === 'signin') {
       const { error: err } = await signIn(email.trim(), password)
       if (err) setError(err)
     } else {
@@ -82,27 +83,31 @@ export default function Login() {
 
           <div className="space-y-1">
             <h1 className="text-[22px] font-bold leading-tight">
-              {mode === 'signin' ? 'Masuk ke KeuanganKu' : 'Daftar Akun Baru'}
+              {activeMode === 'signin'
+                ? 'Masuk ke KeuanganKu'
+                : 'Daftar Akun Baru'}
             </h1>
             <p className="text-xs text-muted-foreground">
               Pencatat pemasukan, pengeluaran, kategori, dan arus kas pribadi.
             </p>
           </div>
 
-          <Tabs
-            value={mode}
-            onValueChange={(v) => {
-              setMode(v as AuthMode)
-              setError(null)
-              setNotice(null)
-            }}
-            className="w-full"
-          >
-            <TabsList className="grid w-full grid-cols-2">
-              <TabsTrigger value="signin">Masuk</TabsTrigger>
-              <TabsTrigger value="signup">Daftar</TabsTrigger>
-            </TabsList>
-          </Tabs>
+          {ALLOW_SIGNUP && (
+            <Tabs
+              value={mode}
+              onValueChange={(v) => {
+                setMode(v as AuthMode)
+                setError(null)
+                setNotice(null)
+              }}
+              className="w-full"
+            >
+              <TabsList className="grid w-full grid-cols-2">
+                <TabsTrigger value="signin">Masuk</TabsTrigger>
+                <TabsTrigger value="signup">Daftar</TabsTrigger>
+              </TabsList>
+            </Tabs>
+          )}
 
           {!isSupabaseConfigured && (
             <div className="rounded-md bg-secondary px-3 py-2.5 text-xs text-secondary-foreground">
@@ -133,7 +138,7 @@ export default function Login() {
                 required
                 minLength={6}
                 autoComplete={
-                  mode === 'signin' ? 'current-password' : 'new-password'
+                  activeMode === 'signin' ? 'current-password' : 'new-password'
                 }
                 value={password}
                 onChange={(e) => setPassword(e.target.value)}
@@ -154,7 +159,7 @@ export default function Login() {
 
             <Button type="submit" disabled={loading} className="w-full">
               {loading && <Loader2 className="h-4 w-4 animate-spin" />}
-              {mode === 'signin' ? 'Masuk' : 'Daftar'}
+              {activeMode === 'signin' ? 'Masuk' : 'Daftar'}
             </Button>
           </form>
 

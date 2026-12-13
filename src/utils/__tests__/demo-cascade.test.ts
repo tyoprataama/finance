@@ -14,6 +14,7 @@ import {
   getDemoTransactions,
   resetDemoStore,
 } from '@/lib/demo'
+import { ALLOW_SIGNUP } from '@/context/AuthContext'
 import { todayISO } from '@/utils/format'
 
 describe('demo workspace isolation & cascading void rules (Aturan 6.9, 6.10, 6.11)', () => {
@@ -219,5 +220,122 @@ describe('demo workspace isolation & cascading void rules (Aturan 6.9, 6.10, 6.1
       (t) => t.id === markedTxId,
     )!
     expect(markedTx.date).toBe(todayISO())
+  })
+
+  it('menonaktifkan pendaftaran akun via ALLOW_SIGNUP = false', () => {
+    expect(ALLOW_SIGNUP).toBe(false)
+  })
+
+  it('nota metode Tunai: validasi uang diterima, kembalian, non-Tunai diabaikan, dan pemasukan tetap sebesar total', () => {
+    // 1. Nota Lunas Tunai ditolak bila uang diterima < total
+    expect(() =>
+      demoCreateReceipt(DEMO_BUSINESS_WS_ID, {
+        doc_type: 'receipt',
+        date: '2026-12-13',
+        customer_name: 'Kurang Bayar',
+        payment_method: 'cash',
+        status: 'paid',
+        discount: 0,
+        tax_rate: 0,
+        cash_received: 50000,
+        items: [{ name: 'Pupuk', unit: 'sak', qty: 1, unit_price: 100000 }],
+      }),
+    ).toThrow(/Uang diterima kurang/i)
+
+    // 2. Nota Lunas Tunai dengan uang diterima > total: cash_received tersimpan, transaksi tetap sebesar total
+    const overpaidId = demoCreateReceipt(DEMO_BUSINESS_WS_ID, {
+      doc_type: 'receipt',
+      date: '2026-12-13',
+      customer_name: 'Bayar Lebih',
+      payment_method: 'cash',
+      status: 'paid',
+      discount: 0,
+      tax_rate: 0,
+      cash_received: 150000,
+      items: [{ name: 'Pupuk', unit: 'sak', qty: 2, unit_price: 50000 }],
+    })
+    const overpaidRec = getDemoReceipts(DEMO_BUSINESS_WS_ID).find(
+      (r) => r.id === overpaidId,
+    )!
+    expect(overpaidRec.cash_received).toBe(150000)
+    const overpaidTx = getDemoTransactions(DEMO_BUSINESS_WS_ID).find(
+      (t) => t.id === overpaidRec.transaction_id,
+    )!
+    expect(overpaidTx.amount).toBe(100000)
+
+    // 3. Nota Tunai tanpa uang diterima (kosong/null) -> uang pas, sah
+    const exactId = demoCreateReceipt(DEMO_BUSINESS_WS_ID, {
+      doc_type: 'receipt',
+      date: '2026-12-13',
+      customer_name: 'Uang Pas',
+      payment_method: 'cash',
+      status: 'paid',
+      discount: 0,
+      tax_rate: 0,
+      cash_received: null,
+      items: [{ name: 'Benih', unit: 'pack', qty: 1, unit_price: 75000 }],
+    })
+    const exactRec = getDemoReceipts(DEMO_BUSINESS_WS_ID).find(
+      (r) => r.id === exactId,
+    )!
+    expect(exactRec.cash_received).toBeNull()
+
+    // 4. Metode selain Tunai tidak menyimpan cash_received meski dikirim
+    const trfId = demoCreateReceipt(DEMO_BUSINESS_WS_ID, {
+      doc_type: 'receipt',
+      date: '2026-12-13',
+      customer_name: 'Transfer Test',
+      payment_method: 'transfer',
+      status: 'paid',
+      discount: 0,
+      tax_rate: 0,
+      cash_received: 200000,
+      items: [{ name: 'Benih', unit: 'pack', qty: 1, unit_price: 75000 }],
+    })
+    const trfRec = getDemoReceipts(DEMO_BUSINESS_WS_ID).find(
+      (r) => r.id === trfId,
+    )!
+    expect(trfRec.cash_received).toBeNull()
+  })
+
+  it('Tandai Lunas: mengosongkan cash_received jika kurang dari total (dianggap uang pas)', () => {
+    const unpaidShortId = demoCreateReceipt(DEMO_BUSINESS_WS_ID, {
+      doc_type: 'receipt',
+      date: '2026-12-10',
+      customer_name: 'Pelanggan DP',
+      payment_method: 'cash',
+      status: 'unpaid',
+      discount: 0,
+      tax_rate: 0,
+      cash_received: 40000,
+      items: [{ name: 'Pupuk', unit: 'sak', qty: 1, unit_price: 100000 }],
+    })
+    const txId = demoMarkReceiptPaid(unpaidShortId, '2026-12-13')!
+    const paidShort = getDemoReceipts(DEMO_BUSINESS_WS_ID).find(
+      (r) => r.id === unpaidShortId,
+    )!
+    const paidTx = getDemoTransactions(DEMO_BUSINESS_WS_ID).find(
+      (t) => t.id === txId,
+    )!
+    expect(paidShort.status).toBe('paid')
+    expect(paidShort.cash_received).toBeNull()
+    expect(paidTx.amount).toBe(100000)
+
+    const unpaidEnoughId = demoCreateReceipt(DEMO_BUSINESS_WS_ID, {
+      doc_type: 'receipt',
+      date: '2026-12-10',
+      customer_name: 'Pelanggan Lebih',
+      payment_method: 'cash',
+      status: 'unpaid',
+      discount: 0,
+      tax_rate: 0,
+      cash_received: 150000,
+      items: [{ name: 'Pupuk', unit: 'sak', qty: 1, unit_price: 100000 }],
+    })
+    demoMarkReceiptPaid(unpaidEnoughId, '2026-12-13')
+    const paidEnough = getDemoReceipts(DEMO_BUSINESS_WS_ID).find(
+      (r) => r.id === unpaidEnoughId,
+    )!
+    expect(paidEnough.cash_received).toBe(150000)
   })
 })

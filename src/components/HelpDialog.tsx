@@ -31,6 +31,10 @@ const TERMS = [
     desc: 'Mengatur kop dokumen, rekening bank, penanda tangan, ukuran kertas struk (58/80 mm), serta status PKP untuk PPN invoice.',
   },
   {
+    title: 'Pengadaan, Vendor & Barang (Buku Bisnis)',
+    desc: 'Alur 3 tahap: 1 Permintaan (PR) → 2 Penawaran (bandingkan dari daftar harga vendor, wajib alasan jika bukan termurah, disetujui/ditolak) → 3 Pesanan (terbitkan & cetak PO).',
+  },
+  {
     title: 'Batal & Arsip',
     desc: 'Transaksi dan nota dibatalkan beserta alasannya (tidak dihapus permanen), sedangkan kategori diarsipkan dan dapat dipulihkan.',
   },

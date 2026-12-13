@@ -10,6 +10,8 @@ import type { Session, User } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
 import { isDemoMode, setDemoFlag } from '../lib/demo'
 
+export const ALLOW_SIGNUP: boolean = false
+
 interface AuthResult {
   error: string | null
 }
@@ -51,6 +53,9 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   }
 
   async function signUp(email: string, password: string): Promise<AuthResult> {
+    if (!ALLOW_SIGNUP) {
+      return { error: 'Pendaftaran akun baru sedang dinonaktifkan.' }
+    }
     const { error } = await supabase.auth.signUp({ email, password })
     return { error: error?.message ?? null }
   }

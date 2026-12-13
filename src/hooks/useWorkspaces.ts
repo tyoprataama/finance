@@ -3,6 +3,10 @@ import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/context/AuthContext'
 import type { Workspace, WorkspaceKind, WorkspaceUpdateInput } from '@/types'
 import {
+  DEFAULT_PO_NUMBER_FORMAT,
+  validatePoNumberFormat,
+} from '@/utils/procurement'
+import {
   DEMO_PERSONAL_WS_ID,
   demoActivateBusiness,
   demoArchiveWorkspace,
@@ -186,15 +190,47 @@ export function useWorkspaces() {
 
   const updateWorkspace = useCallback(
     async (id: string, patch: WorkspaceUpdateInput): Promise<string | null> => {
+      let cleanPatch = patch
+      let validatedFormat: string | null = null
+      if (patch.po_number_format !== undefined) {
+        const check = validatePoNumberFormat(patch.po_number_format ?? '')
+        if (!check.valid) return check.error ?? 'Format nomor PO tidak valid.'
+        validatedFormat = check.value
+        cleanPatch = { ...patch, po_number_format: check.value }
+      }
       if (demo) {
-        demoUpdateWorkspace(id, patch)
-        return null
+        try {
+          demoUpdateWorkspace(id, cleanPatch)
+          return null
+        } catch (e) {
+          return e instanceof Error ? e.message : 'Gagal menyimpan profil usaha'
+        }
       }
       const { error: err } = await supabase
         .from('finance_workspaces')
-        .update({ ...patch, updated_at: new Date().toISOString() })
+        .update({ ...cleanPatch, updated_at: new Date().toISOString() })
         .eq('id', id)
-      if (err) return err.message
+      if (err) {
+        const missingCol =
+          cleanPatch.po_number_format !== undefined &&
+          (err.code === '42703' ||
+            err.code === 'PGRST204' ||
+            /po_number_format/i.test(err.message ?? ''))
+        if (missingCol) {
+          const { po_number_format: _ignored, ...restPatch } = cleanPatch
+          const { error: retryErr } = await supabase
+            .from('finance_workspaces')
+            .update({ ...restPatch, updated_at: new Date().toISOString() })
+            .eq('id', id)
+          if (retryErr) return retryErr.message
+          await load()
+          if (validatedFormat && validatedFormat !== DEFAULT_PO_NUMBER_FORMAT) {
+            return 'Profil tersimpan, namun format nomor PO membutuhkan Migrasi 04.'
+          }
+          return null
+        }
+        return err.message
+      }
       await load()
       return null
     },

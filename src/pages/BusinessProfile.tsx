@@ -3,6 +3,12 @@ import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useFinanceData } from '@/context/FinanceDataContext'
 import type { DocType, Workspace } from '@/types'
+import { todayISO } from '@/utils/format'
+import {
+  DEFAULT_PO_NUMBER_FORMAT,
+  formatPoNumber,
+  validatePoNumberFormat,
+} from '@/utils/procurement'
 import { ReceiptPaper } from '@/components/ReceiptPaper'
 import { BusinessProfileSkeleton } from '@/components/PageSkeletons'
 import { FadeIn } from '@/components/FadeUp'
@@ -48,6 +54,7 @@ export default function BusinessProfilePage() {
   const [bankAccountName, setBankAccountName] = useState('')
   const [signatoryName, setSignatoryName] = useState('')
   const [signatoryTitle, setSignatoryTitle] = useState('')
+  const [poFormat, setPoFormat] = useState(DEFAULT_PO_NUMBER_FORMAT)
   const [saving, setSaving] = useState(false)
   const [closeConfirmOpen, setCloseConfirmOpen] = useState(false)
   const [archiving, setArchiving] = useState(false)
@@ -69,6 +76,7 @@ export default function BusinessProfilePage() {
     setBankAccountName(activeWorkspace.bank_account_name || '')
     setSignatoryName(activeWorkspace.signatory_name || '')
     setSignatoryTitle(activeWorkspace.signatory_title || '')
+    setPoFormat(activeWorkspace.po_number_format || DEFAULT_PO_NUMBER_FORMAT)
   }, [activeWorkspace])
 
   if (wsLoading || !activeWorkspace) return <BusinessProfileSkeleton />
@@ -118,11 +126,21 @@ export default function BusinessProfilePage() {
       baseSample.doc_type === 'invoice' ? (isPkp ? baseSample.tax_rate || 11 : 0) : 0,
   }
 
+  const poFormatCheck = validatePoNumberFormat(poFormat)
+  const poFormatPreview = poFormatCheck.valid
+    ? formatPoNumber(poFormatCheck.value, 1, todayISO())
+    : null
+
   async function handleSave(e: FormEvent) {
     e.preventDefault()
     if (!activeWorkspace) return
     if (!name.trim()) {
       toast.error('Nama usaha wajib diisi.')
+      return
+    }
+    const fmtCheck = validatePoNumberFormat(poFormat)
+    if (!fmtCheck.valid) {
+      toast.error(fmtCheck.error ?? 'Format nomor PO tidak valid.')
       return
     }
     setSaving(true)
@@ -142,6 +160,7 @@ export default function BusinessProfilePage() {
       bank_account_name: bankAccountName.trim() || null,
       signatory_name: signatoryName.trim() || null,
       signatory_title: signatoryTitle.trim() || null,
+      po_number_format: fmtCheck.value,
     })
     setSaving(false)
     if (err) toast.error(err)
@@ -325,6 +344,33 @@ export default function BusinessProfilePage() {
                       onChange={(e) => setSignatoryTitle(e.target.value)}
                     />
                   </div>
+                </div>
+
+                <div className="space-y-1.5 rounded-lg border border-border bg-muted/30 p-3">
+                  <Label htmlFor="pf-po-format">Format nomor PO</Label>
+                  <Input
+                    id="pf-po-format"
+                    value={poFormat}
+                    onChange={(e) => setPoFormat(e.target.value)}
+                    placeholder={DEFAULT_PO_NUMBER_FORMAT}
+                    className="bg-background font-mono text-xs"
+                  />
+                  <p className="text-[11px] text-muted-foreground">
+                    Kode: <code>{'{NOMOR}'}</code> (3 digit),{' '}
+                    <code>{'{TAHUN}'}</code>, <code>{'{BULAN}'}</code> (2 digit),{' '}
+                    <code>{'{ROMAWI}'}</code>. Contoh:{' '}
+                    <code>{'{NOMOR}/PO/TMS/{ROMAWI}/{TAHUN}'}</code>.
+                  </p>
+                  {poFormatPreview ? (
+                    <p className="text-xs font-medium text-foreground">
+                      Contoh hasil:{' '}
+                      <span className="font-mono">{poFormatPreview}</span>
+                    </p>
+                  ) : (
+                    <p className="text-xs font-medium text-expense-foreground">
+                      {poFormatCheck.error}
+                    </p>
+                  )}
                 </div>
 
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-2">

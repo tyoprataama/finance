@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest'
 import {
+  calculateCashChange,
   calculateReceiptTotals,
   formatPaymentMethod,
   nextDemoReceiptNumber,
@@ -82,5 +83,32 @@ describe('receipt utilities', () => {
       'NT-2611-001',
     )
     expect(formatPaymentMethod('qris')).toBe('QRIS')
+  })
+
+  it('menghitung kembalian dan kekurangan pembayaran Tunai', () => {
+    expect(calculateCashChange(100000, null)).toEqual({
+      cashReceived: null,
+      change: 0,
+      shortage: 0,
+      isShort: false,
+    })
+    expect(calculateCashChange(100000, 100000)).toEqual({
+      cashReceived: 100000,
+      change: 0,
+      shortage: 0,
+      isShort: false,
+    })
+    expect(calculateCashChange(100000, 150000)).toEqual({
+      cashReceived: 150000,
+      change: 50000,
+      shortage: 0,
+      isShort: false,
+    })
+    expect(calculateCashChange(100000, 75000)).toEqual({
+      cashReceived: 75000,
+      change: 0,
+      shortage: 25000,
+      isShort: true,
+    })
   })
 })

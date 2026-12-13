@@ -16,6 +16,9 @@ import {
   LogOut,
   HelpCircle,
   Loader2,
+  ClipboardList,
+  Users,
+  Package,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAuth } from '@/context/AuthContext'
@@ -63,6 +66,9 @@ const PAGE_TITLES: Record<string, string> = {
   '/nota': 'Nota & Invoice',
   '/kategori': 'Kategori',
   '/usaha': 'Profil Usaha',
+  '/pengadaan': 'Pengadaan',
+  '/vendor': 'Vendor',
+  '/barang': 'Barang',
   '/impor-ekspor': 'Impor / Ekspor',
   '/pengaturan': 'Pengaturan',
 }
@@ -98,7 +104,10 @@ function AppShellInner() {
     if (
       !isBusiness &&
       (location.pathname.startsWith('/nota') ||
-        location.pathname.startsWith('/usaha'))
+        location.pathname.startsWith('/usaha') ||
+        location.pathname.startsWith('/pengadaan') ||
+        location.pathname.startsWith('/vendor') ||
+        location.pathname.startsWith('/barang'))
     ) {
       navigate('/', { replace: true })
     }
@@ -252,6 +261,37 @@ function AppShellInner() {
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
+
+          {isBusiness && (
+            <SidebarGroup>
+              <SidebarGroupLabel>Pengadaan</SidebarGroupLabel>
+              <SidebarGroupContent>
+                <SidebarMenu>
+                  {[
+                    { to: '/pengadaan', label: 'Pengadaan', icon: ClipboardList },
+                    { to: '/vendor', label: 'Vendor', icon: Users },
+                    { to: '/barang', label: 'Barang', icon: Package },
+                  ].map((item) => {
+                    const active = location.pathname.startsWith(item.to)
+                    return (
+                      <SidebarMenuItem key={item.to}>
+                        <SidebarMenuButton
+                          asChild
+                          isActive={active}
+                          onClick={() => setOpenMobile(false)}
+                        >
+                          <NavLink to={item.to}>
+                            <item.icon className="h-4 w-4" />
+                            <span>{item.label}</span>
+                          </NavLink>
+                        </SidebarMenuButton>
+                      </SidebarMenuItem>
+                    )
+                  })}
+                </SidebarMenu>
+              </SidebarGroupContent>
+            </SidebarGroup>
+          )}
 
           <SidebarGroup>
             <SidebarGroupLabel>Lainnya</SidebarGroupLabel>

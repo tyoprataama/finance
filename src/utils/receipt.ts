@@ -128,6 +128,42 @@ export function calculateReceiptTotals(
   }
 }
 
+export interface CashChangeSummary {
+  cashReceived: number | null
+  change: number
+  shortage: number
+  isShort: boolean
+}
+
+/**
+ * Menghitung kembalian / kekurangan pembayaran Tunai.
+ * `cashReceived` null/undefined berarti uang pas (tanpa nilai uang diterima).
+ */
+export function calculateCashChange(
+  total: number,
+  cashReceived: number | null | undefined,
+): CashChangeSummary {
+  if (cashReceived == null || !Number.isFinite(cashReceived)) {
+    return { cashReceived: null, change: 0, shortage: 0, isShort: false }
+  }
+  const cleanTotal = Math.round(Number(total) || 0)
+  const received = Math.round(cashReceived)
+  if (received < cleanTotal) {
+    return {
+      cashReceived: received,
+      change: 0,
+      shortage: cleanTotal - received,
+      isShort: true,
+    }
+  }
+  return {
+    cashReceived: received,
+    change: received - cleanTotal,
+    shortage: 0,
+    isShort: false,
+  }
+}
+
 export function formatPaymentMethod(method: PaymentMethod | null | undefined): string {
   if (method === 'cash') return 'Tunai'
   if (method === 'qris') return 'QRIS'

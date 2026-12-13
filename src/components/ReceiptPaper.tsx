@@ -7,6 +7,7 @@ import type {
 } from '@/types'
 import { formatDateShortID, formatIDR } from '@/utils/format'
 import {
+  calculateCashChange,
   calculateReceiptTotals,
   formatPaymentMethod,
   terbilang,
@@ -24,6 +25,7 @@ export interface PrintableReceiptData {
   status: ReceiptStatus
   discount: number
   tax_rate: number
+  cash_received?: number | null
   voided_at?: string | null
   items: ReceiptItemInput[]
 }
@@ -44,6 +46,10 @@ export function ReceiptPaper({ profile, receipt }: ReceiptPaperProps) {
     receipt.tax_rate,
     receipt.doc_type,
   )
+  const cashInfo =
+    receipt.payment_method === 'cash'
+      ? calculateCashChange(totals.total, receipt.cash_received)
+      : null
 
   const bizName = profile?.name || 'Usaha Saya'
   const legalName = profile?.legal_name || bizName
@@ -131,6 +137,24 @@ export function ReceiptPaper({ profile, receipt }: ReceiptPaperProps) {
               <span>Bayar</span>
               <span>{formatPaymentMethod(receipt.payment_method)}</span>
             </div>
+            {cashInfo && cashInfo.cashReceived != null && (
+              <>
+                <div className="flex justify-between gap-2 text-[11px]">
+                  <span>Uang diterima</span>
+                  <span className="tabular-nums">
+                    {formatIDR(cashInfo.cashReceived)}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2 text-[11px] font-semibold">
+                  <span>{cashInfo.isShort ? 'Kurang' : 'Kembalian'}</span>
+                  <span className="tabular-nums">
+                    {formatIDR(
+                      cashInfo.isShort ? cashInfo.shortage : cashInfo.change,
+                    )}
+                  </span>
+                </div>
+              </>
+            )}
           </div>
 
           <div className="mt-3 text-center">
@@ -302,6 +326,26 @@ export function ReceiptPaper({ profile, receipt }: ReceiptPaperProps) {
               <span>Total</span>
               <span className="tabular-nums">{formatIDR(totals.total)}</span>
             </div>
+            {cashInfo && cashInfo.cashReceived != null && (
+              <>
+                <div className="flex justify-between gap-2 pt-0.5 text-[12px]">
+                  <span className="text-neutral-600">Uang diterima</span>
+                  <span className="tabular-nums">
+                    {formatIDR(cashInfo.cashReceived)}
+                  </span>
+                </div>
+                <div className="flex justify-between gap-2 text-[12px] font-semibold">
+                  <span className="text-neutral-700">
+                    {cashInfo.isShort ? 'Kurang' : 'Kembalian'}
+                  </span>
+                  <span className="tabular-nums">
+                    {formatIDR(
+                      cashInfo.isShort ? cashInfo.shortage : cashInfo.change,
+                    )}
+                  </span>
+                </div>
+              </>
+            )}
           </div>
         </div>
 
