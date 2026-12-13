@@ -123,7 +123,13 @@ export async function exportExcel(
         c.numFmt = MONEY
         c.alignment = { horizontal: 'right' }
       }
-      if (i === 4 && row.income) c.font = { name: 'Arial', size: 10, color: { argb: POS } }
+      if (i === 4 && row.income) {
+        c.font = {
+          name: 'Arial',
+          size: 10,
+          color: { argb: row.income > 0 ? POS : NEG },
+        }
+      }
       if (i === 5 && row.expense) c.font = { name: 'Arial', size: 10, color: { argb: NEG } }
       if (idx % 2 === 1) c.fill = fill(STRIPE)
     })

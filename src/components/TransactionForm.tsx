@@ -1,7 +1,8 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
-import { Loader2, Trash2 } from 'lucide-react'
+import { Ban, Loader2 } from 'lucide-react'
 import type {
   Category,
+  PaymentMethod,
   Transaction,
   TransactionInput,
   TxType,
@@ -12,6 +13,7 @@ import {
   parseNominalInput,
   todayISO,
 } from '@/utils/format'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
@@ -25,38 +27,44 @@ import {
   SelectValue,
 } from '@/components/ui/select'
 import {
-  AlertDialog,
-  AlertDialogAction,
-  AlertDialogCancel,
-  AlertDialogContent,
-  AlertDialogDescription,
-  AlertDialogFooter,
-  AlertDialogHeader,
-  AlertDialogTitle,
-} from '@/components/ui/alert-dialog'
+  Dialog,
+  DialogContent,
+  DialogDescription,
+  DialogFooter,
+  DialogHeader,
+  DialogTitle,
+} from '@/components/ui/dialog'
 
 interface Props {
   categories: Category[]
+  allCategories?: Category[]
   initial?: Transaction | null
   defaultDate?: string
-  /** Daftar catatan yang pernah dipakai, dikelompokkan per tipe (untuk autofill). */
+  isBusiness?: boolean
+  linkedReceiptNumber?: string | null
   noteSuggestions?: Record<TxType, string[]>
   onSubmit: (input: TransactionInput) => Promise<string | null>
   onDone: () => void
-  onDelete?: () => Promise<void> | void
+  onVoid?: (reason: string) => Promise<void> | void
 }
 
 const NONE_CATEGORY = '__none__'
 
 export default function TransactionForm({
   categories,
+  allCategories,
   initial,
   defaultDate,
+  isBusiness = false,
+  linkedReceiptNumber,
   noteSuggestions,
   onSubmit,
   onDone,
-  onDelete,
+  onVoid,
 }: Props) {
+  const isVoided = Boolean(initial?.voided_at)
+  const isReceiptLinked = Boolean(linkedReceiptNumber)
+  const lockTypeAndAmount = isVoided || isReceiptLinked
   const [type, setType] = useState<TxType>(initial?.type ?? 'expense')
   const [amountRaw, setAmountRaw] = useState<string>(
     initial ? groupThousands(String(Math.round(initial.amount))) : '',
@@ -67,14 +75,36 @@ export default function TransactionForm({
   const [date, setDate] = useState<string>(
     initial?.date ?? defaultDate ?? todayISO(),
   )
+  const [counterparty, setCounterparty] = useState<string>(
+    initial?.counterparty ?? '',
+  )
+  const [paymentMethod, setPaymentMethod] = useState<PaymentMethod>(
+    initial?.payment_method ?? 'cash',
+  )
   const [note, setNote] = useState<string>(initial?.note ?? '')
   const [showSug, setShowSug] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
-  const [deleting, setDeleting] = useState(false)
-  const [confirmOpen, setConfirmOpen] = useState(false)
 
-  const options = categories.filter((c) => c.type === type)
+  // Dialog pembatalan wajib alasan (Aturan 6.11)
+  const [voidOpen, setVoidOpen] = useState(false)
+  const [voidReason, setVoidReason] = useState('')
+  const [voidErr, setVoidErr] = useState<string | null>(null)
+  const [voiding, setVoiding] = useState(false)
+
+  const options = useMemo(() => {
+    const active = categories.filter((c) => !c.archived_at && c.type === type)
+    if (
+      initial?.category_id &&
+      !active.some((c) => c.id === initial.category_id)
+    ) {
+      const legacy = (allCategories ?? categories).find(
+        (c) => c.id === initial.category_id && c.type === type,
+      )
+      if (legacy) return [legacy, ...active]
+    }
+    return active
+  }, [categories, allCategories, initial?.category_id, type])
 
   const noteMatches = useMemo(() => {
     const q = note.trim().toLowerCase()
@@ -101,32 +131,49 @@ export default function TransactionForm({
     }
   }, [type]) // eslint-disable-line react-hooks/exhaustive-deps
 
-  async function handleConfirmDelete() {
-    if (!onDelete) return
-    setDeleting(true)
+  async function handleConfirmVoid(e: FormEvent) {
+    e.preventDefault()
+    if (!onVoid) return
+    const clean = voidReason.trim()
+    if (!clean) {
+      setVoidErr('Alasan pembatalan wajib diisi.')
+      return
+    }
+    setVoidErr(null)
+    setVoiding(true)
     try {
-      await onDelete()
-      setConfirmOpen(false)
+      await onVoid(clean)
+      setVoidOpen(false)
     } finally {
-      setDeleting(false)
+      setVoiding(false)
     }
   }
 
   async function handleSubmit(e: FormEvent) {
     e.preventDefault()
+    if (isVoided) return
     setError(null)
     const parsed = parseNominalInput(amountRaw, false)
     if (!parsed.valid) {
       setError(parsed.error ?? 'Nominal tidak valid.')
       return
     }
+    const finalType = isReceiptLinked && initial ? initial.type : type
+    const finalAmount =
+      isReceiptLinked && initial ? initial.amount : parsed.value
     setSaving(true)
     const err = await onSubmit({
-      type,
-      amount: parsed.value,
+      type: finalType,
+      amount: finalAmount,
       category_id: categoryId === NONE_CATEGORY ? null : categoryId,
       note: note.trim() || undefined,
       date,
+      ...(isBusiness
+        ? {
+            counterparty: counterparty.trim() || null,
+            payment_method: paymentMethod,
+          }
+        : {}),
     })
     setSaving(false)
     if (err) {
@@ -139,14 +186,57 @@ export default function TransactionForm({
   return (
     <>
       <form onSubmit={handleSubmit} noValidate className="space-y-4">
+        {isVoided && (
+          <div className="space-y-1 rounded-md border border-expense/30 bg-expense-muted p-3 text-xs">
+            <div className="flex items-center gap-2">
+              <Badge
+                variant="outline"
+                className="border-transparent bg-background text-expense-foreground"
+              >
+                Dibatalkan
+              </Badge>
+              <span className="font-medium text-expense-foreground">
+                Transaksi tidak ikut total &amp; saldo
+              </span>
+            </div>
+            {initial?.void_reason && (
+              <p className="text-muted-foreground">
+                Alasan: {initial.void_reason}
+              </p>
+            )}
+          </div>
+        )}
+
+        {isReceiptLinked && (
+          <div className="flex flex-wrap items-center justify-between gap-2 rounded-md border border-border bg-secondary/50 px-3 py-2 text-xs">
+            <div className="flex items-center gap-2">
+              <Badge variant="outline" className="bg-background font-semibold">
+                {linkedReceiptNumber}
+              </Badge>
+              <span className="font-medium text-foreground">
+                Transaksi dari nota lunas
+              </span>
+            </div>
+            <span className="text-muted-foreground">
+              Tipe dan nominal dikunci
+            </span>
+          </div>
+        )}
+
         <Tabs
           value={type}
-          onValueChange={(v) => setType(v as TxType)}
+          onValueChange={(v) => {
+            if (!lockTypeAndAmount) setType(v as TxType)
+          }}
           className="w-full"
         >
           <TabsList className="grid w-full grid-cols-2">
-            <TabsTrigger value="expense">− Pengeluaran</TabsTrigger>
-            <TabsTrigger value="income">+ Pemasukan</TabsTrigger>
+            <TabsTrigger value="expense" disabled={lockTypeAndAmount}>
+              − Pengeluaran
+            </TabsTrigger>
+            <TabsTrigger value="income" disabled={lockTypeAndAmount}>
+              + Pemasukan
+            </TabsTrigger>
           </TabsList>
         </Tabs>
 
@@ -161,8 +251,11 @@ export default function TransactionForm({
               type="text"
               inputMode="decimal"
               autoComplete="off"
+              disabled={lockTypeAndAmount}
+              readOnly={isReceiptLinked}
               value={amountRaw}
               onChange={(e) => {
+                if (lockTypeAndAmount) return
                 setAmountRaw(formatNominalDraft(e.target.value))
                 if (error) setError(null)
               }}
@@ -176,7 +269,11 @@ export default function TransactionForm({
         <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
           <div className="space-y-1.5">
             <Label htmlFor="tx-category">Kategori</Label>
-            <Select value={categoryId} onValueChange={setCategoryId}>
+            <Select
+              value={categoryId}
+              onValueChange={setCategoryId}
+              disabled={isVoided}
+            >
               <SelectTrigger id="tx-category">
                 <SelectValue placeholder="Pilih kategori" />
               </SelectTrigger>
@@ -185,16 +282,11 @@ export default function TransactionForm({
                 {options.map((c) => (
                   <SelectItem key={c.id} value={c.id}>
                     {c.name}
+                    {c.archived_at ? ' (Arsip)' : ''}
                   </SelectItem>
                 ))}
               </SelectContent>
             </Select>
-            {options.length === 0 && (
-              <p className="text-xs text-muted-foreground">
-                Belum ada kategori{' '}
-                {type === 'expense' ? 'pengeluaran' : 'pemasukan'}.
-              </p>
-            )}
           </div>
 
           <div className="space-y-1.5">
@@ -203,17 +295,52 @@ export default function TransactionForm({
               id="tx-date"
               type="date"
               required
+              disabled={isVoided}
               value={date}
               onChange={(e) => setDate(e.target.value)}
             />
           </div>
         </div>
 
+        {isBusiness && (
+          <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+            <div className="space-y-1.5">
+              <Label htmlFor="tx-party">Pelanggan / Pemasok</Label>
+              <Input
+                id="tx-party"
+                disabled={isVoided}
+                value={counterparty}
+                onChange={(e) => setCounterparty(e.target.value)}
+                placeholder="Opsional"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="tx-method">Metode bayar</Label>
+              <Select
+                value={paymentMethod}
+                onValueChange={(v) => setPaymentMethod(v as PaymentMethod)}
+                disabled={isVoided}
+              >
+                <SelectTrigger id="tx-method">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="cash">Tunai</SelectItem>
+                  <SelectItem value="qris">QRIS</SelectItem>
+                  <SelectItem value="transfer">Transfer</SelectItem>
+                  <SelectItem value="other">Lainnya</SelectItem>
+                </SelectContent>
+              </Select>
+            </div>
+          </div>
+        )}
+
         <div className="space-y-1.5">
           <Label htmlFor="tx-note">Catatan (opsional)</Label>
           <div className="relative">
             <Textarea
               id="tx-note"
+              disabled={isVoided}
               value={note}
               onChange={(e) => {
                 setNote(e.target.value)
@@ -225,7 +352,7 @@ export default function TransactionForm({
               placeholder="mis. Belanja bulanan"
               className="resize-none"
             />
-            {showSug && noteMatches.length > 0 && (
+            {showSug && !isVoided && noteMatches.length > 0 && (
               <div className="absolute z-20 mt-1 max-h-44 w-full overflow-auto rounded-md border border-border bg-popover p-1 shadow-md">
                 {noteMatches.map((s) => (
                   <Button
@@ -246,12 +373,6 @@ export default function TransactionForm({
               </div>
             )}
           </div>
-          {showSug && noteMatches.length > 0 && (
-            <p className="text-xs text-muted-foreground">
-              Pilih salah satu untuk melengkapi otomatis dari catatan
-              sebelumnya.
-            </p>
-          )}
         </div>
 
         {error && (
@@ -261,50 +382,77 @@ export default function TransactionForm({
         )}
 
         <div className="flex items-center justify-end gap-2 pt-1">
-          {initial && onDelete && (
+          {initial && !isVoided && onVoid && (
             <Button
               type="button"
               variant="ghost"
-              onClick={() => setConfirmOpen(true)}
-              disabled={saving || deleting}
+              onClick={() => {
+                setVoidReason('')
+                setVoidErr(null)
+                setVoidOpen(true)
+              }}
+              disabled={saving || voiding}
               className="mr-auto text-expense-foreground hover:bg-expense-muted hover:text-expense-foreground"
             >
-              <Trash2 className="h-4 w-4" />
-              Hapus
+              <Ban className="h-4 w-4" />
+              Batalkan
             </Button>
           )}
-          <Button type="submit" disabled={saving || deleting} className="min-w-28">
-            {saving && <Loader2 className="h-4 w-4 animate-spin" />}
-            {initial ? 'Simpan' : 'Tambah Transaksi'}
-          </Button>
+          {!isVoided && (
+            <Button type="submit" disabled={saving || voiding} className="min-w-28">
+              {saving && <Loader2 className="h-4 w-4 animate-spin" />}
+              {initial ? 'Simpan' : 'Tambah Transaksi'}
+            </Button>
+          )}
         </div>
       </form>
 
-      <AlertDialog open={confirmOpen} onOpenChange={setConfirmOpen}>
-        <AlertDialogContent>
-          <AlertDialogHeader>
-            <AlertDialogTitle>Hapus transaksi ini?</AlertDialogTitle>
-            <AlertDialogDescription>
-              Tindakan ini tidak dapat dibatalkan dan akan langsung memengaruhi
-              saldo periode terkait.
-            </AlertDialogDescription>
-          </AlertDialogHeader>
-          <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>Batal</AlertDialogCancel>
-            <AlertDialogAction
-              onClick={(e) => {
-                e.preventDefault()
-                void handleConfirmDelete()
-              }}
-              disabled={deleting}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
-            >
-              {deleting && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-              Hapus
-            </AlertDialogAction>
-          </AlertDialogFooter>
-        </AlertDialogContent>
-      </AlertDialog>
+      <Dialog open={voidOpen} onOpenChange={setVoidOpen}>
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Batalkan transaksi ini?</DialogTitle>
+            <DialogDescription>
+              {linkedReceiptNumber
+                ? `Transaksi ini berasal dari nota lunas ${linkedReceiptNumber}. Jika dibatalkan, status nota akan kembali Belum lunas.`
+                : 'Riwayat tetap tersimpan sebagai arsip batal dan tidak ikut total maupun saldo.'}
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleConfirmVoid} className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="void-tx-reason">Alasan pembatalan</Label>
+              <Textarea
+                id="void-tx-reason"
+                rows={2}
+                value={voidReason}
+                onChange={(e) => {
+                  setVoidReason(e.target.value)
+                  if (voidErr) setVoidErr(null)
+                }}
+                placeholder="mis. Salah nominal / duplikat input"
+              />
+              {voidErr && (
+                <p className="text-xs font-medium text-expense-foreground">
+                  {voidErr}
+                </p>
+              )}
+            </div>
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setVoidOpen(false)}
+                disabled={voiding}
+              >
+                Tutup
+              </Button>
+              <Button type="submit" variant="destructive" disabled={voiding}>
+                {voiding && <Loader2 className="h-4 w-4 animate-spin" />}
+                Batalkan transaksi
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
     </>
   )
 }

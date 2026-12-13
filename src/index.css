@@ -153,3 +153,51 @@
     transition-duration: 0.001ms !important;
   }
 }
+
+.print-only-sheet {
+  display: none;
+}
+
+@page {
+  margin: 10mm;
+}
+
+@media print {
+  html,
+  body:has(> .print-only-sheet) {
+    height: auto !important;
+    overflow: visible !important;
+    background: #ffffff !important;
+    color: #000000 !important;
+  }
+  body:has(> .print-only-sheet) > *:not(.print-only-sheet) {
+    display: none !important;
+  }
+  .print-only-sheet {
+    display: block !important;
+    position: static !important;
+    width: 100% !important;
+    height: auto !important;
+    padding: 0 !important;
+    margin: 0 !important;
+    background: #ffffff !important;
+    overflow: visible !important;
+  }
+  .print-only-sheet .print-paper-card {
+    border: 0 !important;
+    border-radius: 0 !important;
+    box-shadow: none !important;
+  }
+  .print-only-sheet .print-paper-a4 {
+    padding: 0 !important;
+  }
+  .print-only-sheet .print-paper-thermal {
+    margin-left: auto !important;
+    margin-right: auto !important;
+    padding: 4mm !important;
+  }
+  .print-only-sheet .print-avoid-break {
+    break-inside: avoid;
+    page-break-inside: avoid;
+  }
+}

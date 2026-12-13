@@ -1,6 +1,8 @@
-import { FileSpreadsheet, LogOut, Moon, Sun } from 'lucide-react'
+import { ArrowRightLeft, FileSpreadsheet, LogOut, Moon, Sun } from 'lucide-react'
+import { toast } from 'sonner'
 import { useAuth } from '@/context/AuthContext'
 import { useTheme } from '@/context/ThemeContext'
+import { useFinanceData } from '@/context/FinanceDataContext'
 import { FadeIn } from '@/components/FadeUp'
 import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
@@ -15,10 +17,33 @@ import {
 export default function SettingsPage() {
   const { user, demo, signOut, exitDemo } = useAuth()
   const { theme, toggle } = useTheme()
+  const {
+    activeWorkspace,
+    businessWorkspace,
+    isBusiness,
+    switchBook,
+    activateBusiness,
+  } = useFinanceData()
 
   const handleLogout = () => {
     if (demo) exitDemo()
     else void signOut()
+  }
+
+  const handleSwitchOrActivate = async () => {
+    if (isBusiness) {
+      switchBook('personal')
+      toast.success('Pindah ke Buku Pribadi.')
+      return
+    }
+    if (businessWorkspace) {
+      switchBook('business')
+      toast.success(`Pindah ke ${businessWorkspace.name}.`)
+      return
+    }
+    const { error } = await activateBusiness({ name: 'Usaha Saya' })
+    if (error) toast.error(error)
+    else toast.success('Mode Bisnis diaktifkan.')
   }
 
   return (
@@ -34,10 +59,10 @@ export default function SettingsPage() {
           <Card className="h-full">
             <CardHeader>
               <CardTitle className="text-base font-semibold">
-                Tampilan &amp; Akun
+                Tampilan &amp; Buku
               </CardTitle>
               <CardDescription>
-                Atur tema warna aplikasi dan sesi masuk Anda.
+                Atur tema warna aplikasi, buku aktif, dan sesi masuk Anda.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -65,6 +90,30 @@ export default function SettingsPage() {
                       Gelap
                     </>
                   )}
+                </Button>
+              </div>
+
+              <div className="flex items-center justify-between gap-3 border-t border-border pt-4">
+                <div className="min-w-0">
+                  <p className="text-sm font-medium">Buku aktif</p>
+                  <p className="truncate text-xs text-muted-foreground">
+                    {isBusiness
+                      ? activeWorkspace?.name || 'Buku Bisnis'
+                      : 'Pribadi'}
+                  </p>
+                </div>
+                <Button
+                  type="button"
+                  variant="outline"
+                  size="sm"
+                  onClick={() => void handleSwitchOrActivate()}
+                >
+                  <ArrowRightLeft className="h-4 w-4" />
+                  {isBusiness
+                    ? 'Pindah ke Pribadi'
+                    : businessWorkspace
+                      ? 'Pindah ke Bisnis'
+                      : 'Aktifkan Bisnis'}
                 </Button>
               </div>
 

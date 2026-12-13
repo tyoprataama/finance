@@ -14,6 +14,7 @@ import {
 import { toast } from 'sonner'
 import { useFinanceData } from '@/context/FinanceDataContext'
 import { monthKey, resolveOpening } from '@/utils/balance'
+import { formatPaymentMethod } from '@/utils/receipt'
 import {
   fmtIn,
   fmtNet,
@@ -78,10 +79,11 @@ const ALL_VALUE = '__all__'
 const NONE_VALUE = '__none__'
 
 function DailyTotals({ items }: { items: Transaction[] }) {
-  const incomeTotal = items
+  const active = items.filter((t) => !t.voided_at)
+  const incomeTotal = active
     .filter((t) => t.type === 'income')
     .reduce((sum, t) => sum + Math.abs(Number(t.amount) || 0), 0)
-  const expenseTotal = items
+  const expenseTotal = active
     .filter((t) => t.type === 'expense')
     .reduce((sum, t) => sum + Math.abs(Number(t.amount) || 0), 0)
 
@@ -109,13 +111,17 @@ function TransactionRowButton({
   onEdit: (t: Transaction) => void
 }) {
   const income = t.type === 'income'
+  const voided = Boolean(t.voided_at)
+
   return (
     <Button
       type="button"
       variant="ghost"
       onClick={() => onEdit(t)}
       aria-label="Edit transaksi"
-      className="h-auto w-full items-start justify-start gap-3 rounded-none px-4 py-3 text-left font-normal"
+      className={`h-auto w-full items-start justify-start gap-3 rounded-none px-4 py-3 text-left font-normal ${
+        voided ? 'opacity-60' : ''
+      }`}
     >
       <span
         className={`mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full ${
@@ -132,7 +138,11 @@ function TransactionRowButton({
       </span>
 
       <div className="min-w-0 flex-1">
-        <p className="break-words text-sm font-medium text-foreground">
+        <p
+          className={`break-words text-sm font-medium text-foreground ${
+            voided ? 'line-through' : ''
+          }`}
+        >
           {t.note?.trim() || (cat?.name ?? 'Tanpa Kategori')}
         </p>
         <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
@@ -141,14 +151,31 @@ function TransactionRowButton({
             style={{ backgroundColor: cat?.color ?? '#7D7A75' }}
           />
           <span>{cat?.name ?? 'Tanpa Kategori'}</span>
+          {t.counterparty && <span>· {t.counterparty}</span>}
+          {t.payment_method && (
+            <span>· {formatPaymentMethod(t.payment_method)}</span>
+          )}
           {showDate && <span>· {formatDateShortID(t.date)}</span>}
+          {voided && (
+            <Badge
+              variant="outline"
+              className="border-transparent bg-expense-muted text-expense-foreground"
+            >
+              Dibatalkan
+            </Badge>
+          )}
         </div>
+        {voided && t.void_reason && (
+          <p className="mt-0.5 text-xs text-muted-foreground">
+            Alasan: {t.void_reason}
+          </p>
+        )}
       </div>
 
       <span
         className={`mt-0.5 shrink-0 whitespace-nowrap text-sm font-semibold tabular-nums ${
-          income ? 'text-income-foreground' : 'text-expense-foreground'
-        }`}
+          voided ? 'line-through' : ''
+        } ${income ? 'text-income-foreground' : 'text-expense-foreground'}`}
       >
         {income ? fmtIn(Number(t.amount)) : fmtOut(Number(t.amount))}
       </span>
@@ -161,15 +188,19 @@ const now = new Date()
 export default function TransactionsPage() {
   const {
     transactions,
+    activeTransactions,
     categories,
+    activeCategories,
     overrides,
+    receipts,
+    isBusiness,
     noteSuggestions,
     loading,
     error,
     reloadAll,
     addTransaction,
     updateTransaction,
-    deleteTransaction,
+    voidTransaction,
     setOverride,
   } = useFinanceData()
 
@@ -207,27 +238,32 @@ export default function TransactionsPage() {
   }, [transactions])
 
   const { opening, isOverride } = useMemo(
-    () => resolveOpening(transactions, overrides, year, month),
-    [transactions, overrides, year, month],
+    () => resolveOpening(activeTransactions, overrides, year, month),
+    [activeTransactions, overrides, year, month],
   )
 
-  const monthTx = useMemo(
+  // Semua baris di bulan terpilih (termasuk yang dibatalkan untuk riwayat)
+  const monthAllTx = useMemo(
     () => transactions.filter((t) => t.date >= start && t.date <= end),
     [transactions, start, end],
   )
+  // Baris aktif di bulan terpilih untuk total & grafik kategori
+  const monthActiveTx = useMemo(
+    () => monthAllTx.filter((t) => !t.voided_at),
+    [monthAllTx],
+  )
 
-  const monthIncome = monthTx
+  const monthIncome = monthActiveTx
     .filter((t) => t.type === 'income')
     .reduce((s, t) => s + Number(t.amount), 0)
-  const monthExpense = monthTx
+  const monthExpense = monthActiveTx
     .filter((t) => t.type === 'expense')
     .reduce((s, t) => s + Number(t.amount), 0)
   const incomeWithCarry = monthIncome + opening
 
-  // Panel kategori samping (mengikuti bulan aktif)
   const sideRows = useMemo(() => {
     const map = new Map<string, { value: number; count: number }>()
-    monthTx
+    monthActiveTx
       .filter((t) => t.type === sideKind)
       .forEach((t) => {
         const key = t.category_id ?? NONE_VALUE
@@ -248,7 +284,7 @@ export default function TransactionsPage() {
         }
       })
       .sort((a, b) => b.value - a.value)
-  }, [monthTx, catMap, sideKind])
+  }, [monthActiveTx, catMap, sideKind])
 
   const sideTotal = sideRows.reduce((s, r) => s + r.value, 0)
   const sideMax = sideRows[0]?.value || 1
@@ -262,7 +298,7 @@ export default function TransactionsPage() {
     if (categoryFilter === ALL_VALUE) return { total: 0, count: 0 }
     let total = 0
     let count = 0
-    transactions.forEach((t) => {
+    activeTransactions.forEach((t) => {
       if (t.type !== sideKind) return
       const key = t.category_id ?? NONE_VALUE
       if (key !== categoryFilter) return
@@ -270,10 +306,10 @@ export default function TransactionsPage() {
       count += 1
     })
     return { total, count }
-  }, [transactions, categoryFilter, sideKind])
+  }, [activeTransactions, categoryFilter, sideKind])
 
   const filteredMonth = useMemo(() => {
-    return monthTx
+    return monthAllTx
       .filter((t) => {
         if (typeFilter !== 'all' && t.type !== typeFilter) return false
         if (categoryFilter !== ALL_VALUE) {
@@ -286,13 +322,13 @@ export default function TransactionsPage() {
           const cat = t.category_id
             ? (catMap.get(t.category_id)?.name ?? '')
             : ''
-          const hay = `${t.note ?? ''} ${cat}`.toLowerCase()
+          const hay = `${t.note ?? ''} ${t.counterparty ?? ''} ${cat}`.toLowerCase()
           if (!hay.includes(q)) return false
         }
         return true
       })
       .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
-  }, [monthTx, typeFilter, categoryFilter, search, catMap])
+  }, [monthAllTx, typeFilter, categoryFilter, search, catMap])
 
   const totalPages = Math.max(1, Math.ceil(filteredMonth.length / perPage))
   const safePage = Math.min(page, totalPages)
@@ -309,7 +345,7 @@ export default function TransactionsPage() {
     return Array.from(map.entries()).sort((a, b) => (a[0] < b[0] ? 1 : -1))
   }, [pageItems])
 
-  // Pencarian lintas waktu (fitur lama dipertahankan)
+  // Pencarian lintas waktu (total hanya hitung yang aktif, baris tampil semua)
   const query = search.trim().toLowerCase()
   const globalSearchActive = query.length > 0 && searchScope === 'all'
 
@@ -342,7 +378,7 @@ export default function TransactionsPage() {
         const catName = t.category_id
           ? (catMap.get(t.category_id)?.name ?? '')
           : 'Tanpa Kategori'
-        const hay = `${t.note ?? ''} ${catName}`.toLowerCase()
+        const hay = `${t.note ?? ''} ${t.counterparty ?? ''} ${catName}`.toLowerCase()
         return hay.includes(query)
       })
       .sort((a, b) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0))
@@ -354,13 +390,15 @@ export default function TransactionsPage() {
 
     rows.forEach((t) => {
       const amount = Number(t.amount)
-      if (t.type === 'income') income += amount
-      else expense += amount
-      const key = t.category_id ?? NONE_VALUE
-      const cur = catAgg.get(key) ?? { total: 0, count: 0 }
-      cur.total += amount
-      cur.count += 1
-      catAgg.set(key, cur)
+      if (!t.voided_at) {
+        if (t.type === 'income') income += amount
+        else expense += amount
+        const key = t.category_id ?? NONE_VALUE
+        const cur = catAgg.get(key) ?? { total: 0, count: 0 }
+        cur.total += amount
+        cur.count += 1
+        catAgg.set(key, cur)
+      }
       const arr = dateMap.get(t.date) ?? []
       arr.push(t)
       dateMap.set(t.date, arr)
@@ -390,6 +428,14 @@ export default function TransactionsPage() {
       last: dates[dates.length - 1] ?? '',
     }
   }, [query, transactions, typeFilter, categoryFilter, catMap])
+
+  const linkedReceiptNumber = useMemo(() => {
+    if (!editing) return null
+    const found = receipts.find(
+      (r) => r.transaction_id === editing.id && !r.voided_at,
+    )
+    return found?.number ?? null
+  }, [editing, receipts])
 
   function goPrev() {
     setPage(1)
@@ -421,15 +467,20 @@ export default function TransactionsPage() {
     setOpen(true)
   }
 
-  async function handleDeleteEditing() {
+  async function handleVoidEditing(reason: string) {
     if (!editing) return
-    const err = await deleteTransaction(editing.id)
+    const hadLinked = linkedReceiptNumber
+    const err = await voidTransaction(editing.id, reason)
     if (err) {
       toast.error(err)
       return
     }
     closeModal()
-    toast.success('Transaksi dihapus.')
+    toast.success(
+      hadLinked
+        ? `Transaksi dibatalkan; nota ${hadLinked} kembali Belum lunas.`
+        : 'Transaksi dibatalkan.',
+    )
   }
 
   function startEditOpening() {
@@ -445,8 +496,14 @@ export default function TransactionsPage() {
       return
     }
     setSavingOpening(true)
+    setOpeningErr(null)
     try {
-      await setOverride(monthKey(year, month), parsed.value)
+      const err = await setOverride(monthKey(year, month), parsed.value)
+      if (err) {
+        setOpeningErr(err)
+        toast.error(err)
+        return
+      }
       setOpeningOpen(false)
       toast.success('Saldo awal diperbarui.')
     } finally {
@@ -456,8 +513,14 @@ export default function TransactionsPage() {
 
   async function resetOpening() {
     setSavingOpening(true)
+    setOpeningErr(null)
     try {
-      await setOverride(monthKey(year, month), null)
+      const err = await setOverride(monthKey(year, month), null)
+      if (err) {
+        setOpeningErr(err)
+        toast.error(err)
+        return
+      }
       setOpeningOpen(false)
       toast.success('Saldo awal kembali otomatis.')
     } finally {
@@ -470,7 +533,6 @@ export default function TransactionsPage() {
 
   return (
     <div className="space-y-4">
-      {/* Page header + navigasi bulan */}
       <FadeIn className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
         <h1 className="hidden text-[22px] font-bold tracking-tight md:block">
           Transaksi
@@ -562,7 +624,6 @@ export default function TransactionsPage() {
         </div>
       </FadeIn>
 
-      {/* Ringkasan KPI bulan */}
       <SummaryCards
         income={incomeWithCarry}
         expense={monthExpense}
@@ -575,10 +636,8 @@ export default function TransactionsPage() {
         }
       />
 
-      {/* Konten utama + aside kategori */}
       <div className="grid grid-cols-1 gap-4 lg:grid-cols-[minmax(0,1fr)_320px]">
         <div className="min-w-0 space-y-3">
-          {/* Filter bar (tanpa key dinamis agar ketikan tetap fokus) */}
           <Card className="p-3">
             <div className="flex flex-col gap-2 sm:flex-row sm:flex-wrap sm:items-center">
               <div className="relative min-w-0 flex-1 sm:min-w-[200px]">
@@ -590,7 +649,7 @@ export default function TransactionsPage() {
                     setSearch(e.target.value)
                     setPage(1)
                   }}
-                  placeholder="Cari catatan atau kategori..."
+                  placeholder="Cari catatan, pihak, atau kategori..."
                   aria-label="Cari transaksi"
                   className="pl-9"
                 />
@@ -639,6 +698,7 @@ export default function TransactionsPage() {
                   {categories.map((c) => (
                     <SelectItem key={c.id} value={c.id}>
                       {c.name}
+                      {c.archived_at ? ' (Arsip)' : ''}
                     </SelectItem>
                   ))}
                 </SelectContent>
@@ -815,7 +875,6 @@ export default function TransactionsPage() {
                 </FadeStagger>
               )}
 
-              {/* Paginasi */}
               {filteredMonth.length > 0 && (
                 <div className="flex flex-wrap items-center justify-between gap-2 pt-1">
                   <div className="flex items-center gap-2 text-xs text-muted-foreground">
@@ -872,7 +931,6 @@ export default function TransactionsPage() {
                 </div>
               )}
 
-              {/* Saldo awal bulan */}
               <Card className="flex flex-wrap items-center gap-3 border-primary/25 bg-secondary/40 p-3.5">
                 <span className="grid h-9 w-9 shrink-0 place-items-center rounded-full bg-primary text-primary-foreground">
                   <Wallet className="h-4 w-4" />
@@ -909,7 +967,6 @@ export default function TransactionsPage() {
           )}
         </div>
 
-        {/* Aside Kategori */}
         <aside className="h-fit space-y-3">
           <Card>
             <CardHeader className="flex-row items-center justify-between gap-2 space-y-0 pb-3">
@@ -1022,7 +1079,6 @@ export default function TransactionsPage() {
         </aside>
       </div>
 
-      {/* Dialog Tambah / Edit Transaksi */}
       <Dialog
         open={open}
         onOpenChange={(v) => {
@@ -1037,14 +1093,18 @@ export default function TransactionsPage() {
             </DialogTitle>
             <DialogDescription>
               {editing
-                ? 'Perbarui nominal, kategori, tanggal, atau hapus transaksi.'
+                ? 'Perbarui nominal, kategori, tanggal, atau batalkan transaksi.'
                 : 'Catat pemasukan atau pengeluaran baru.'}
             </DialogDescription>
           </DialogHeader>
           <TransactionForm
-            categories={categories}
+            key={editing?.id ?? 'new-tx'}
+            categories={activeCategories}
+            allCategories={categories}
             initial={editing}
             defaultDate={defaultDate}
+            isBusiness={isBusiness}
+            linkedReceiptNumber={linkedReceiptNumber}
             noteSuggestions={noteSuggestions}
             onSubmit={(input) =>
               editing
@@ -1058,12 +1118,11 @@ export default function TransactionsPage() {
                 wasEdit ? 'Transaksi diperbarui.' : 'Transaksi ditambahkan.',
               )
             }}
-            onDelete={editing ? handleDeleteEditing : undefined}
+            onVoid={editing ? handleVoidEditing : undefined}
           />
         </DialogContent>
       </Dialog>
 
-      {/* Dialog Saldo Awal */}
       <Dialog open={openingOpen} onOpenChange={setOpeningOpen}>
         <DialogContent className="max-w-sm">
           <DialogHeader>

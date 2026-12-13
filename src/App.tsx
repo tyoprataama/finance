@@ -10,6 +10,8 @@ import Dashboard from '@/pages/Dashboard'
 import TransactionsPage from '@/pages/Transactions'
 import CategoriesPage from '@/pages/Categories'
 import ImportExportPage from '@/pages/ImportExport'
+import ReceiptsPage from '@/pages/Receipts'
+import BusinessProfilePage from '@/pages/BusinessProfile'
 import SettingsPage from '@/pages/Settings'
 import NotFoundPage from '@/pages/NotFound'
 
@@ -50,7 +52,9 @@ export default function App() {
         >
           <Route index element={<Dashboard />} />
           <Route path="transaksi" element={<TransactionsPage />} />
+          <Route path="nota" element={<ReceiptsPage />} />
           <Route path="kategori" element={<CategoriesPage />} />
+          <Route path="usaha" element={<BusinessProfilePage />} />
           <Route path="impor-ekspor" element={<ImportExportPage />} />
           <Route path="pengaturan" element={<SettingsPage />} />
         </Route>

@@ -1,5 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react'
-import { Loader2, Pencil, Plus, Trash2 } from 'lucide-react'
+import { Archive, Loader2, Pencil, Plus, RotateCcw } from 'lucide-react'
 import { toast } from 'sonner'
 import { useFinanceData } from '@/context/FinanceDataContext'
 import { fmtIn, fmtOut, formatIDR } from '@/utils/format'
@@ -7,7 +7,9 @@ import type { Category, TxType } from '@/types'
 import { CategoriesSkeleton } from '@/components/PageSkeletons'
 import { ErrorState } from '@/components/ErrorState'
 import { FadeIn } from '@/components/FadeUp'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
+import { Checkbox } from '@/components/ui/checkbox'
 import {
   Card,
   CardContent,
@@ -60,23 +62,25 @@ const PALETTE = [
 export default function CategoriesPage() {
   const {
     categories,
-    transactions,
+    activeTransactions,
     loading,
     error,
     reloadAll,
     addCategory,
     updateCategory,
-    deleteCategory,
+    archiveCategory,
+    restoreCategory,
   } = useFinanceData()
 
   const [open, setOpen] = useState(false)
   const [editing, setEditing] = useState<Category | null>(null)
-  const [deletingTarget, setDeletingTarget] = useState<Category | null>(null)
-  const [deleting, setDeleting] = useState(false)
+  const [archTarget, setArchTarget] = useState<Category | null>(null)
+  const [archiving, setArchiving] = useState(false)
+  const [showArchived, setShowArchived] = useState(false)
 
   const stats = useMemo(() => {
     const map = new Map<string, { count: number; total: number }>()
-    transactions.forEach((t) => {
+    activeTransactions.forEach((t) => {
       if (!t.category_id) return
       const cur = map.get(t.category_id) ?? { count: 0, total: 0 }
       cur.count += 1
@@ -84,27 +88,37 @@ export default function CategoriesPage() {
       map.set(t.category_id, cur)
     })
     return map
-  }, [transactions])
+  }, [activeTransactions])
 
-  const income = categories.filter((c) => c.type === 'income')
-  const expense = categories.filter((c) => c.type === 'expense')
+  const visible = useMemo(
+    () => categories.filter((c) => showArchived || !c.archived_at),
+    [categories, showArchived],
+  )
+  const income = visible.filter((c) => c.type === 'income')
+  const expense = visible.filter((c) => c.type === 'expense')
 
   function closeModal() {
     setOpen(false)
     setEditing(null)
   }
 
-  async function confirmDelete() {
-    if (!deletingTarget) return
-    setDeleting(true)
-    const err = await deleteCategory(deletingTarget.id)
-    setDeleting(false)
+  async function confirmArchive() {
+    if (!archTarget) return
+    setArchiving(true)
+    const err = await archiveCategory(archTarget.id)
+    setArchiving(false)
     if (err) {
       toast.error(err)
       return
     }
-    toast.success(`Kategori "${deletingTarget.name}" dihapus.`)
-    setDeletingTarget(null)
+    toast.success(`Kategori "${archTarget.name}" diarsipkan.`)
+    setArchTarget(null)
+  }
+
+  async function handleRestore(c: Category) {
+    const err = await restoreCategory(c.id)
+    if (err) toast.error(err)
+    else toast.success(`Kategori "${c.name}" dipulihkan.`)
   }
 
   if (loading) return <CategoriesSkeleton />
@@ -112,21 +126,35 @@ export default function CategoriesPage() {
 
   return (
     <div className="space-y-4">
-      <FadeIn className="flex items-center justify-between gap-3">
+      <FadeIn className="flex flex-wrap items-center justify-between gap-3">
         <h1 className="hidden text-[22px] font-bold tracking-tight md:block">
           Kategori
         </h1>
-        <Button
-          type="button"
-          onClick={() => {
-            setEditing(null)
-            setOpen(true)
-          }}
-          className="ml-auto md:ml-0"
-        >
-          <Plus className="h-4 w-4" />
-          Tambah kategori
-        </Button>
+        <div className="ml-auto flex flex-wrap items-center gap-3 md:ml-0">
+          <div className="flex items-center gap-2">
+            <Checkbox
+              id="chk-show-archived-cats"
+              checked={showArchived}
+              onCheckedChange={(v) => setShowArchived(Boolean(v))}
+            />
+            <Label
+              htmlFor="chk-show-archived-cats"
+              className="cursor-pointer text-xs font-normal text-muted-foreground"
+            >
+              Tampilkan arsip
+            </Label>
+          </div>
+          <Button
+            type="button"
+            onClick={() => {
+              setEditing(null)
+              setOpen(true)
+            }}
+          >
+            <Plus className="h-4 w-4" />
+            Tambah kategori
+          </Button>
+        </div>
       </FadeIn>
 
       <div className="grid grid-cols-1 gap-4 md:grid-cols-2">
@@ -139,7 +167,8 @@ export default function CategoriesPage() {
             setEditing(c)
             setOpen(true)
           }}
-          onDelete={setDeletingTarget}
+          onArchive={setArchTarget}
+          onRestore={(c) => void handleRestore(c)}
         />
         <CategoryColumn
           title={`Pemasukan (${income.length})`}
@@ -150,7 +179,8 @@ export default function CategoriesPage() {
             setEditing(c)
             setOpen(true)
           }}
-          onDelete={setDeletingTarget}
+          onArchive={setArchTarget}
+          onRestore={(c) => void handleRestore(c)}
         />
       </div>
 
@@ -188,33 +218,33 @@ export default function CategoriesPage() {
       </Dialog>
 
       <AlertDialog
-        open={Boolean(deletingTarget)}
+        open={Boolean(archTarget)}
         onOpenChange={(v) => {
-          if (!v) setDeletingTarget(null)
+          if (!v) setArchTarget(null)
         }}
       >
         <AlertDialogContent>
           <AlertDialogHeader>
             <AlertDialogTitle>
-              Hapus kategori “{deletingTarget?.name}”?
+              Arsipkan kategori “{archTarget?.name}”?
             </AlertDialogTitle>
             <AlertDialogDescription>
-              Transaksi yang memakai kategori ini tidak ikut terhapus, tetapi
-              akan berubah menjadi Tanpa Kategori.
+              Kategori tidak akan muncul saat memilih transaksi baru, tetapi
+              transaksi lama dan totalnya tetap utuh dan bisa dipulihkan kapan
+              saja.
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>
-            <AlertDialogCancel disabled={deleting}>Batal</AlertDialogCancel>
+            <AlertDialogCancel disabled={archiving}>Batal</AlertDialogCancel>
             <AlertDialogAction
               onClick={(e) => {
                 e.preventDefault()
-                void confirmDelete()
+                void confirmArchive()
               }}
-              disabled={deleting}
-              className="bg-destructive text-destructive-foreground hover:bg-destructive/90"
+              disabled={archiving}
             >
-              {deleting && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
-              Hapus
+              {archiving && <Loader2 className="mr-1.5 h-4 w-4 animate-spin" />}
+              Arsipkan
             </AlertDialogAction>
           </AlertDialogFooter>
         </AlertDialogContent>
@@ -229,14 +259,16 @@ function CategoryColumn({
   items,
   stats,
   onEdit,
-  onDelete,
+  onArchive,
+  onRestore,
 }: {
   title: string
   type: TxType
   items: Category[]
   stats: Map<string, { count: number; total: number }>
   onEdit: (c: Category) => void
-  onDelete: (c: Category) => void
+  onArchive: (c: Category) => void
+  onRestore: (c: Category) => void
 }) {
   return (
     <FadeIn>
@@ -259,7 +291,6 @@ function CategoryColumn({
             </p>
           ) : (
             <>
-              {/* Tabel Desktop */}
               <div className="hidden md:block">
                 <Table>
                   <TableHeader>
@@ -273,8 +304,12 @@ function CategoryColumn({
                   <TableBody>
                     {items.map((c) => {
                       const st = stats.get(c.id) ?? { count: 0, total: 0 }
+                      const archived = Boolean(c.archived_at)
                       return (
-                        <TableRow key={c.id}>
+                        <TableRow
+                          key={c.id}
+                          className={archived ? 'opacity-60' : ''}
+                        >
                           <TableCell>
                             <span className="flex items-center gap-2 font-medium">
                               <span
@@ -282,6 +317,9 @@ function CategoryColumn({
                                 style={{ backgroundColor: c.color }}
                               />
                               <span className="truncate">{c.name}</span>
+                              {archived && (
+                                <Badge variant="secondary">Arsip</Badge>
+                              )}
                             </span>
                           </TableCell>
                           <TableCell className="text-right tabular-nums text-muted-foreground">
@@ -299,27 +337,39 @@ function CategoryColumn({
                               : fmtOut(st.total)}
                           </TableCell>
                           <TableCell className="text-right">
-                            <div className="inline-flex items-center gap-1">
+                            {archived ? (
                               <Button
                                 type="button"
-                                variant="ghost"
-                                size="icon"
-                                onClick={() => onEdit(c)}
-                                aria-label={`Ubah ${c.name}`}
+                                variant="outline"
+                                size="sm"
+                                onClick={() => onRestore(c)}
                               >
-                                <Pencil className="h-4 w-4" />
+                                <RotateCcw className="h-3.5 w-3.5" />
+                                Pulihkan
                               </Button>
-                              <Button
-                                type="button"
-                                variant="ghost"
-                                size="icon"
-                                onClick={() => onDelete(c)}
-                                aria-label={`Hapus ${c.name}`}
-                                className="text-expense-foreground hover:bg-expense-muted hover:text-expense-foreground"
-                              >
-                                <Trash2 className="h-4 w-4" />
-                              </Button>
-                            </div>
+                            ) : (
+                              <div className="inline-flex items-center gap-1">
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  onClick={() => onEdit(c)}
+                                  aria-label={`Ubah ${c.name}`}
+                                >
+                                  <Pencil className="h-4 w-4" />
+                                </Button>
+                                <Button
+                                  type="button"
+                                  variant="ghost"
+                                  size="icon"
+                                  onClick={() => onArchive(c)}
+                                  aria-label={`Arsipkan ${c.name}`}
+                                  className="text-muted-foreground hover:text-foreground"
+                                >
+                                  <Archive className="h-4 w-4" />
+                                </Button>
+                              </div>
+                            )}
                           </TableCell>
                         </TableRow>
                       )
@@ -328,12 +378,15 @@ function CategoryColumn({
                 </Table>
               </div>
 
-              {/* Kartu Mobile */}
               <div className="divide-y divide-border md:hidden">
                 {items.map((c) => {
                   const st = stats.get(c.id) ?? { count: 0, total: 0 }
+                  const archived = Boolean(c.archived_at)
                   return (
-                    <div key={c.id} className="space-y-2 p-3">
+                    <div
+                      key={c.id}
+                      className={`space-y-2 p-3 ${archived ? 'opacity-60' : ''}`}
+                    >
                       <div className="flex items-center justify-between gap-2">
                         <span className="flex min-w-0 items-center gap-2">
                           <span
@@ -343,6 +396,7 @@ function CategoryColumn({
                           <span className="truncate text-sm font-semibold">
                             {c.name}
                           </span>
+                          {archived && <Badge variant="secondary">Arsip</Badge>}
                         </span>
                         <span
                           className={`shrink-0 text-sm font-semibold tabular-nums ${
@@ -358,26 +412,38 @@ function CategoryColumn({
                         <span className="text-xs text-muted-foreground">
                           {st.count} transaksi
                         </span>
-                        <div className="flex items-center gap-1.5">
+                        {archived ? (
                           <Button
                             type="button"
                             variant="outline"
                             size="sm"
                             className="h-11 px-3"
-                            onClick={() => onEdit(c)}
+                            onClick={() => onRestore(c)}
                           >
-                            Ubah
+                            Pulihkan
                           </Button>
-                          <Button
-                            type="button"
-                            variant="outline"
-                            size="sm"
-                            className="h-11 px-3 text-expense-foreground hover:bg-expense-muted"
-                            onClick={() => onDelete(c)}
-                          >
-                            Hapus
-                          </Button>
-                        </div>
+                        ) : (
+                          <div className="flex items-center gap-1.5">
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-11 px-3"
+                              onClick={() => onEdit(c)}
+                            >
+                              Ubah
+                            </Button>
+                            <Button
+                              type="button"
+                              variant="outline"
+                              size="sm"
+                              className="h-11 px-3"
+                              onClick={() => onArchive(c)}
+                            >
+                              Arsipkan
+                            </Button>
+                          </div>
+                        )}
                       </div>
                     </div>
                   )

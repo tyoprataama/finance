@@ -1,4 +1,4 @@
-import type { Transaction } from '../types'
+import type { Transaction } from '@/types'
 
 /** Month key in 'YYYY-MM' form. month is 0-based. */
 export function monthKey(year: number, month: number): string {
@@ -7,11 +7,7 @@ export function monthKey(year: number, month: number): string {
 
 /**
  * Resolve the opening balance ("sisa bulan lalu") for a given month.
- *
- * - If an explicit override exists for that month, it is used (editable value).
- * - Otherwise the balance is chained forward as a running ledger from the
- *   earliest month, applying any overrides encountered along the way. This
- *   mirrors the workflow where each month's leftover carries into the next.
+ * Transaksi yang sudah dibatalkan (voided_at != null) tidak dihitung.
  */
 export function resolveOpening(
   transactions: Transaction[],
@@ -27,6 +23,7 @@ export function resolveOpening(
   const net = new Map<string, number>()
   let earliest = target
   for (const t of transactions) {
+    if (t.voided_at) continue
     const k = t.date.slice(0, 7)
     const delta = t.type === 'income' ? Number(t.amount) : -Number(t.amount)
     net.set(k, (net.get(k) ?? 0) + delta)
@@ -43,8 +40,6 @@ export function resolveOpening(
   let m = Number(earliest.slice(5, 7))
   for (let guard = 0; guard < 100000; guard++) {
     const k = `${y}-${String(m).padStart(2, '0')}`
-    // Berhenti tepat di bulan target (atau jika sudah melewatinya, sebagai
-    // pengaman agar tidak pernah mengakumulasi bulan setelah target).
     if (k >= target) break
     const openThis = overrides[k] != null ? overrides[k] : opening
     opening = openThis + (net.get(k) ?? 0)
@@ -59,8 +54,7 @@ export function resolveOpening(
 
 /**
  * Running balance immediately BEFORE a given date, consistent with the monthly
- * ledger above. Used as the opening balance for arbitrary export ranges
- * (weekly / custom start-end).
+ * ledger above. Transaksi dibatalkan (voided_at) dilewati.
  */
 export function balanceBefore(
   transactions: Transaction[],
@@ -73,9 +67,75 @@ export function balanceBefore(
   const monthPrefix = dateISO.slice(0, 7)
   let bal = opening
   for (const t of transactions) {
+    if (t.voided_at) continue
     if (t.date >= dateISO) continue
     if (t.date.slice(0, 7) !== monthPrefix) continue
     bal += t.type === 'income' ? Number(t.amount) : -Number(t.amount)
   }
   return bal
+}
+
+/**
+ * Saldo akhir pada tanggal `endISO` (inklusif), dihitung berantai dengan seluruh
+ * isian manual `finance_monthly_balances` sampai bulan `endISO` (tanpa isian sesudahnya).
+ */
+export function balanceAtEnd(
+  transactions: Transaction[],
+  overrides: Record<string, number>,
+  endISO: string,
+): number {
+  const y = Number(endISO.slice(0, 4))
+  const m0 = Number(endISO.slice(5, 7)) - 1
+  const { opening } = resolveOpening(transactions, overrides, y, m0)
+  const monthPrefix = endISO.slice(0, 7)
+  let bal = opening
+  for (const t of transactions) {
+    if (t.voided_at) continue
+    if (t.date > endISO) continue
+    if (t.date.slice(0, 7) !== monthPrefix) continue
+    bal += t.type === 'income' ? Number(t.amount) : -Number(t.amount)
+  }
+  return bal
+}
+
+export interface RangeBalanceSummary {
+  startOpening: number
+  income: number
+  expense: number
+  closing: number
+  effectiveOpening: number
+  incomeWithCarry: number
+}
+
+/**
+ * Ringkasan pemasukan, pengeluaran, saldo akhir (`Selisih`), dan baris "saldo awal"
+ * efektif untuk rentang `[startISO, endISO]`, memperhitungkan semua isian manual
+ * di awal maupun tengah rentang (tanpa memakai isian bulan sesudah rentang).
+ */
+export function summarizeRangeBalance(
+  transactions: Transaction[],
+  overrides: Record<string, number>,
+  startISO: string,
+  endISO: string,
+): RangeBalanceSummary {
+  let income = 0
+  let expense = 0
+  for (const t of transactions) {
+    if (t.voided_at) continue
+    if (t.date < startISO || t.date > endISO) continue
+    const amt = Number(t.amount)
+    if (t.type === 'income') income += amt
+    else expense += amt
+  }
+  const startOpening = balanceBefore(transactions, overrides, startISO)
+  const closing = balanceAtEnd(transactions, overrides, endISO)
+  const effectiveOpening = closing - income + expense
+  return {
+    startOpening,
+    income,
+    expense,
+    closing,
+    effectiveOpening,
+    incomeWithCarry: income + effectiveOpening,
+  }
 }

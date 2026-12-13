@@ -238,3 +238,62 @@ export function ImportExportSkeleton() {
     </div>
   )
 }
+
+export function ReceiptsSkeleton() {
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Skeleton className="hidden h-7 w-40 md:block" />
+        <div className="flex items-center gap-2">
+          <Skeleton className="h-9 w-52 rounded-lg" />
+          <Skeleton className="h-9 w-28 rounded-md" />
+        </div>
+      </div>
+      <div className="hidden grid-cols-3 gap-3 md:grid">
+        {Array.from({ length: 3 }).map((_, i) => (
+          <Card key={i} className="p-4">
+            <Skeleton className="h-3.5 w-24" />
+            <Skeleton className="mt-2 h-7 w-32" />
+          </Card>
+        ))}
+      </div>
+      <Card className="p-4 md:hidden">
+        <div className="grid grid-cols-3 gap-2">
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+          <Skeleton className="h-10 w-full" />
+        </div>
+      </Card>
+      <Card className="overflow-hidden">
+        <CardHeader className="border-b border-border py-3.5">
+          <Skeleton className="h-5 w-28" />
+        </CardHeader>
+        <CardContent className="space-y-2.5 pt-4">
+          {Array.from({ length: 5 }).map((_, i) => (
+            <Skeleton key={i} className="h-11 w-full rounded-md" />
+          ))}
+        </CardContent>
+      </Card>
+    </div>
+  )
+}
+
+export function BusinessProfileSkeleton() {
+  return (
+    <div className="space-y-4">
+      <Skeleton className="hidden h-7 w-36 md:block" />
+      <div className="grid grid-cols-1 gap-4 xl:grid-cols-[400px_1fr]">
+        <Card className="space-y-3 p-4">
+          <Skeleton className="h-5 w-28" />
+          {Array.from({ length: 6 }).map((_, i) => (
+            <Skeleton key={i} className="h-9 w-full" />
+          ))}
+        </Card>
+        <Card className="space-y-3 p-4">
+          <Skeleton className="h-5 w-36" />
+          <Skeleton className="h-[460px] w-full rounded-lg" />
+        </Card>
+      </div>
+    </div>
+  )
+}

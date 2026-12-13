@@ -1,5 +1,5 @@
 import type { Category, Transaction } from '../types'
-import { formatDateID } from './format'
+import { formatDateID, monthLabel } from './format'
 
 export interface ReportRow {
   date: string
@@ -39,6 +39,9 @@ interface BuildInput {
   categories: Category[]
   periodLabel: string
   opening: number
+  overrides?: Record<string, number>
+  startISO?: string
+  endISO?: string
 }
 
 /** Build a shared report model consumed by the Excel/PDF/Word exporters. */
@@ -47,44 +50,40 @@ export function buildReport({
   categories,
   periodLabel,
   opening,
+  overrides,
+  startISO,
+  endISO,
 }: BuildInput): ReportModel {
   const catMap = new Map(categories.map((c) => [c.id, c]))
 
-  const sorted = [...transactions].sort((a, b) => {
-    if (a.date !== b.date) return a.date < b.date ? -1 : 1
-    return (a.created_at ?? '') < (b.created_at ?? '') ? -1 : 1
-  })
+  const sorted = transactions
+    .filter((t) => !t.voided_at)
+    .sort((a, b) => {
+      if (a.date !== b.date) return a.date < b.date ? -1 : 1
+      return (a.created_at ?? '') < (b.created_at ?? '') ? -1 : 1
+    })
+
+  const startMonth = startISO?.slice(0, 7)
+  const endMonth = endISO?.slice(0, 7)
+  const midOverrideMonths =
+    overrides && startMonth && endMonth
+      ? Object.keys(overrides)
+          .filter(
+            (m) => m > startMonth && m <= endMonth && overrides[m] != null,
+          )
+          .sort()
+      : []
 
   let running = opening
   let income = 0
   let expense = 0
-  const rows: ReportRow[] = sorted.map((t) => {
-    const amt = Number(t.amount)
-    const isInc = t.type === 'income'
-    if (isInc) {
-      income += amt
-      running += amt
-    } else {
-      expense += amt
-      running -= amt
-    }
-    return {
-      date: formatDateID(t.date),
-      typeLabel: isInc ? 'Pemasukan' : 'Pengeluaran',
-      category: t.category_id
-        ? catMap.get(t.category_id)?.name ?? 'Tanpa kategori'
-        : 'Tanpa kategori',
-      note: t.note ?? '',
-      income: isInc ? amt : 0,
-      expense: isInc ? 0 : amt,
-      balance: running,
-    }
-  })
+  let totalAdjustments = 0
+  const rows: ReportRow[] = []
 
   // Tampilkan sisa bulan lalu sebagai baris pertama (dihitung sebagai pemasukan)
   // agar total penjumlahan kolom di tabel sama persis dengan KPI/ringkasan.
   if (opening !== 0) {
-    rows.unshift({
+    rows.push({
       date: 'Saldo awal',
       typeLabel: '—',
       category: 'Sisa bulan lalu',
@@ -94,6 +93,65 @@ export function buildReport({
       balance: opening,
     })
   }
+
+  let ovIdx = 0
+  const applyOverrideMonth = (m: string) => {
+    const targetBal = overrides![m]
+    const delta = targetBal - running
+    running = targetBal
+    totalAdjustments += delta
+    if (delta !== 0) {
+      const y = Number(m.slice(0, 4))
+      const m0 = Number(m.slice(5, 7)) - 1
+      rows.push({
+        date: formatDateID(`${m}-01`),
+        typeLabel: '—',
+        category: 'Saldo awal manual',
+        note: `Penyesuaian saldo awal ${monthLabel(y, m0)}`,
+        income: delta,
+        expense: 0,
+        balance: running,
+      })
+    }
+  }
+
+  sorted.forEach((t) => {
+    const txMonth = t.date.slice(0, 7)
+    while (
+      ovIdx < midOverrideMonths.length &&
+      midOverrideMonths[ovIdx] <= txMonth
+    ) {
+      applyOverrideMonth(midOverrideMonths[ovIdx])
+      ovIdx++
+    }
+    const amt = Number(t.amount)
+    const isInc = t.type === 'income'
+    if (isInc) {
+      income += amt
+      running += amt
+    } else {
+      expense += amt
+      running -= amt
+    }
+    rows.push({
+      date: formatDateID(t.date),
+      typeLabel: isInc ? 'Pemasukan' : 'Pengeluaran',
+      category: t.category_id
+        ? catMap.get(t.category_id)?.name ?? 'Tanpa kategori'
+        : 'Tanpa kategori',
+      note: t.note ?? '',
+      income: isInc ? amt : 0,
+      expense: isInc ? 0 : amt,
+      balance: running,
+    })
+  })
+
+  while (ovIdx < midOverrideMonths.length) {
+    applyOverrideMonth(midOverrideMonths[ovIdx])
+    ovIdx++
+  }
+
+  const effectiveOpening = opening + totalAdjustments
 
   const agg = new Map<string, CategoryTotal>()
   sorted.forEach((t) => {
@@ -123,12 +181,12 @@ export function buildReport({
     title: 'Laporan Keuangan Pribadi',
     periodLabel,
     generatedAt: new Date().toLocaleString('id-ID'),
-    opening,
+    opening: effectiveOpening,
     income,
-    incomeWithCarry: opening + income,
+    incomeWithCarry: effectiveOpening + income,
     expense,
     net: income - expense,
-    closing: opening + income - expense,
+    closing: running,
     rows,
     byCategory,
   }

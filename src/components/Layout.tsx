@@ -1,10 +1,12 @@
-import { useState } from 'react'
+import { useEffect, useState, type FormEvent } from 'react'
 import { NavLink, Outlet, useLocation, useNavigate } from 'react-router-dom'
 import {
   LayoutDashboard,
   ArrowLeftRight,
   Tags,
   FileSpreadsheet,
+  ReceiptText,
+  Store,
   Settings,
   Plus,
   Menu,
@@ -13,6 +15,7 @@ import {
   Moon,
   LogOut,
   HelpCircle,
+  Loader2,
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useAuth } from '@/context/AuthContext'
@@ -39,36 +42,27 @@ import {
 } from '@/components/ui/sidebar'
 import { Button } from '@/components/ui/button'
 import { Badge } from '@/components/ui/badge'
+import { Input } from '@/components/ui/input'
+import { Label } from '@/components/ui/label'
+import { Tabs, TabsList, TabsTrigger } from '@/components/ui/tabs'
 import {
   Dialog,
   DialogContent,
   DialogDescription,
+  DialogFooter,
   DialogHeader,
   DialogTitle,
 } from '@/components/ui/dialog'
 import { HelpDialog } from '@/components/HelpDialog'
 import TransactionForm from '@/components/TransactionForm'
-
-const NAV_MAIN = [
-  { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
-  { to: '/transaksi', label: 'Transaksi', icon: ArrowLeftRight, end: false },
-  { to: '/kategori', label: 'Kategori', icon: Tags, end: false },
-  {
-    to: '/impor-ekspor',
-    label: 'Impor / Ekspor',
-    icon: FileSpreadsheet,
-    end: false,
-  },
-]
-
-const NAV_OTHER = [
-  { to: '/pengaturan', label: 'Pengaturan', icon: Settings, end: false },
-]
+import type { WorkspaceKind } from '@/types'
 
 const PAGE_TITLES: Record<string, string> = {
   '/': 'Dashboard',
   '/transaksi': 'Transaksi',
+  '/nota': 'Nota & Invoice',
   '/kategori': 'Kategori',
+  '/usaha': 'Profil Usaha',
   '/impor-ekspor': 'Impor / Ekspor',
   '/pengaturan': 'Pengaturan',
 }
@@ -79,14 +73,108 @@ function AppShellInner() {
   const { user, demo, signOut, exitDemo } = useAuth()
   const { theme, toggle } = useTheme()
   const { toggleSidebar, setOpenMobile } = useSidebar()
-  const { categories, noteSuggestions, addTransaction } = useFinanceData()
+  const {
+    activeWorkspace,
+    businessWorkspace,
+    archivedBusinessWorkspace,
+    isBusiness,
+    activeCategories,
+    noteSuggestions,
+    switchBook,
+    activateBusiness,
+    addTransaction,
+  } = useFinanceData()
 
   const [helpOpen, setHelpOpen] = useState(false)
   const [quickAddOpen, setQuickAddOpen] = useState(false)
+  const [bizSetupOpen, setBizSetupOpen] = useState(false)
+  const [bizName, setBizName] = useState('')
+  const [bizKind, setBizKind] = useState('')
+  const [bizSaving, setBizSaving] = useState(false)
+  const [bizErr, setBizErr] = useState<string | null>(null)
+
+  // Arahkan keluar dari route khusus Bisnis bila kembali ke Pribadi
+  useEffect(() => {
+    if (
+      !isBusiness &&
+      (location.pathname.startsWith('/nota') ||
+        location.pathname.startsWith('/usaha'))
+    ) {
+      navigate('/', { replace: true })
+    }
+  }, [isBusiness, location.pathname, navigate])
 
   const ThemeIcon = theme === 'dark' ? Sun : Moon
   const pageTitle = PAGE_TITLES[location.pathname] ?? 'KeuanganKu'
-  const contextLabel = demo ? 'Mode Demo' : user?.email ?? 'KeuanganKu'
+  const contextLabel = isBusiness
+    ? activeWorkspace?.name || 'Buku Bisnis'
+    : 'Buku Pribadi'
+
+  const navMain = isBusiness
+    ? [
+        { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
+        { to: '/transaksi', label: 'Transaksi', icon: ArrowLeftRight, end: false },
+        { to: '/nota', label: 'Nota & Invoice', icon: ReceiptText, end: false },
+        { to: '/kategori', label: 'Kategori', icon: Tags, end: false },
+        { to: '/usaha', label: 'Profil Usaha', icon: Store, end: false },
+        {
+          to: '/impor-ekspor',
+          label: 'Impor / Ekspor',
+          icon: FileSpreadsheet,
+          end: false,
+        },
+      ]
+    : [
+        { to: '/', label: 'Dashboard', icon: LayoutDashboard, end: true },
+        { to: '/transaksi', label: 'Transaksi', icon: ArrowLeftRight, end: false },
+        { to: '/kategori', label: 'Kategori', icon: Tags, end: false },
+        {
+          to: '/impor-ekspor',
+          label: 'Impor / Ekspor',
+          icon: FileSpreadsheet,
+          end: false,
+        },
+      ]
+
+  const handleBookSwitch = (kind: string) => {
+    const target = kind as WorkspaceKind
+    if (target === 'personal') {
+      switchBook('personal')
+      setOpenMobile(false)
+      return
+    }
+    if (businessWorkspace) {
+      switchBook('business')
+      setOpenMobile(false)
+      return
+    }
+    setBizName(archivedBusinessWorkspace?.name ?? '')
+    setBizKind(archivedBusinessWorkspace?.business_type ?? '')
+    setBizErr(null)
+    setBizSetupOpen(true)
+  }
+
+  const handleActivateBusiness = async (e: FormEvent) => {
+    e.preventDefault()
+    setBizErr(null)
+    if (!bizName.trim()) {
+      setBizErr('Nama usaha wajib diisi.')
+      return
+    }
+    setBizSaving(true)
+    const { error } = await activateBusiness({
+      name: bizName.trim(),
+      business_type: bizKind.trim() || null,
+    })
+    setBizSaving(false)
+    if (error) {
+      setBizErr(error)
+      return
+    }
+    setBizSetupOpen(false)
+    setOpenMobile(false)
+    toast.success('Mode Bisnis diaktifkan.')
+  }
 
   const handleLogout = () => {
     setOpenMobile(false)
@@ -97,7 +185,7 @@ function AppShellInner() {
   return (
     <>
       <Sidebar>
-        <SidebarHeader className="border-b border-sidebar-border px-3 py-3">
+        <SidebarHeader className="space-y-2.5 border-b border-sidebar-border px-3 py-3">
           <div className="flex items-center justify-between gap-2">
             <div className="flex items-center gap-2">
               <span className="grid h-7 w-7 shrink-0 place-items-center rounded-md bg-primary text-primary-foreground">
@@ -116,8 +204,24 @@ function AppShellInner() {
               </Badge>
             )}
           </div>
+
+          <Tabs
+            value={isBusiness ? 'business' : 'personal'}
+            onValueChange={handleBookSwitch}
+            className="w-full"
+          >
+            <TabsList className="grid w-full grid-cols-2">
+              <TabsTrigger value="personal">Pribadi</TabsTrigger>
+              <TabsTrigger value="business">Bisnis</TabsTrigger>
+            </TabsList>
+          </Tabs>
+
           <p className="truncate px-0.5 text-xs text-muted-foreground">
-            {demo ? 'Data simulasi lokal' : user?.email ?? 'Buku Pribadi'}
+            {isBusiness
+              ? activeWorkspace?.name || 'Buku Bisnis'
+              : demo
+                ? 'Keuangan pribadi'
+                : user?.email ?? 'Keuangan pribadi'}
           </p>
         </SidebarHeader>
 
@@ -126,7 +230,7 @@ function AppShellInner() {
             <SidebarGroupLabel>Pembukuan</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
-                {NAV_MAIN.map((item) => {
+                {navMain.map((item) => {
                   const active = item.end
                     ? location.pathname === item.to
                     : location.pathname.startsWith(item.to)
@@ -153,23 +257,18 @@ function AppShellInner() {
             <SidebarGroupLabel>Lainnya</SidebarGroupLabel>
             <SidebarGroupContent>
               <SidebarMenu>
-                {NAV_OTHER.map((item) => {
-                  const active = location.pathname.startsWith(item.to)
-                  return (
-                    <SidebarMenuItem key={item.to}>
-                      <SidebarMenuButton
-                        asChild
-                        isActive={active}
-                        onClick={() => setOpenMobile(false)}
-                      >
-                        <NavLink to={item.to}>
-                          <item.icon className="h-4 w-4" />
-                          <span>{item.label}</span>
-                        </NavLink>
-                      </SidebarMenuButton>
-                    </SidebarMenuItem>
-                  )
-                })}
+                <SidebarMenuItem>
+                  <SidebarMenuButton
+                    asChild
+                    isActive={location.pathname.startsWith('/pengaturan')}
+                    onClick={() => setOpenMobile(false)}
+                  >
+                    <NavLink to="/pengaturan">
+                      <Settings className="h-4 w-4" />
+                      <span>Pengaturan</span>
+                    </NavLink>
+                  </SidebarMenuButton>
+                </SidebarMenuItem>
               </SidebarMenu>
             </SidebarGroupContent>
           </SidebarGroup>
@@ -236,7 +335,7 @@ function AppShellInner() {
           <Outlet />
         </main>
 
-        {/* Bottom navigation mobile (5 item sesuai mockup v4) */}
+        {/* Bottom navigation mobile (5 item) */}
         <nav
           aria-label="Navigasi cepat mobile"
           className="fixed inset-x-0 bottom-0 z-40 grid h-16 grid-cols-5 items-center border-t border-border bg-card px-1 md:hidden"
@@ -245,7 +344,7 @@ function AppShellInner() {
             type="button"
             variant="ghost"
             onClick={() => navigate('/')}
-            className={`h-12 flex-col gap-0.5 px-1 py-1 text-[11px] leading-tight font-medium ${
+            className={`h-12 flex-col gap-0.5 px-1 py-1 text-[11px] font-medium leading-tight ${
               location.pathname === '/'
                 ? 'font-bold text-primary'
                 : 'text-muted-foreground'
@@ -259,7 +358,7 @@ function AppShellInner() {
             type="button"
             variant="ghost"
             onClick={() => navigate('/transaksi')}
-            className={`h-12 flex-col gap-0.5 px-1 py-1 text-[11px] leading-tight font-medium ${
+            className={`h-12 flex-col gap-0.5 px-1 py-1 text-[11px] font-medium leading-tight ${
               location.pathname.startsWith('/transaksi')
                 ? 'font-bold text-primary'
                 : 'text-muted-foreground'
@@ -273,31 +372,47 @@ function AppShellInner() {
             type="button"
             variant="ghost"
             onClick={() => setQuickAddOpen(true)}
-            className="h-12 flex-col gap-0.5 px-1 py-1 text-[11px] leading-tight font-medium text-foreground"
+            className="h-12 flex-col gap-0.5 px-1 py-1 text-[11px] font-medium leading-tight text-foreground"
           >
             <Plus className="h-4 w-4 shrink-0 text-primary" />
             <span className="max-w-full truncate">Catat</span>
           </Button>
 
-          <Button
-            type="button"
-            variant="ghost"
-            onClick={() => navigate('/kategori')}
-            className={`h-12 flex-col gap-0.5 px-1 py-1 text-[11px] leading-tight font-medium ${
-              location.pathname.startsWith('/kategori')
-                ? 'font-bold text-primary'
-                : 'text-muted-foreground'
-            }`}
-          >
-            <Tags className="h-4 w-4 shrink-0" />
-            <span className="max-w-full truncate">Kategori</span>
-          </Button>
+          {isBusiness ? (
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => navigate('/nota')}
+              className={`h-12 flex-col gap-0.5 px-1 py-1 text-[11px] font-medium leading-tight ${
+                location.pathname.startsWith('/nota')
+                  ? 'font-bold text-primary'
+                  : 'text-muted-foreground'
+              }`}
+            >
+              <ReceiptText className="h-4 w-4 shrink-0" />
+              <span className="max-w-full truncate">Nota</span>
+            </Button>
+          ) : (
+            <Button
+              type="button"
+              variant="ghost"
+              onClick={() => navigate('/kategori')}
+              className={`h-12 flex-col gap-0.5 px-1 py-1 text-[11px] font-medium leading-tight ${
+                location.pathname.startsWith('/kategori')
+                  ? 'font-bold text-primary'
+                  : 'text-muted-foreground'
+              }`}
+            >
+              <Tags className="h-4 w-4 shrink-0" />
+              <span className="max-w-full truncate">Kategori</span>
+            </Button>
+          )}
 
           <Button
             type="button"
             variant="ghost"
             onClick={toggleSidebar}
-            className="h-12 flex-col gap-0.5 px-1 py-1 text-[11px] leading-tight font-medium text-muted-foreground"
+            className="h-12 flex-col gap-0.5 px-1 py-1 text-[11px] font-medium leading-tight text-muted-foreground"
           >
             <Menu className="h-4 w-4 shrink-0" />
             <span className="max-w-full truncate">Menu</span>
@@ -312,11 +427,12 @@ function AppShellInner() {
           <DialogHeader>
             <DialogTitle>Tambah Transaksi</DialogTitle>
             <DialogDescription>
-              Catat pemasukan atau pengeluaran baru.
+              Buku aktif: <b>{contextLabel}</b>
             </DialogDescription>
           </DialogHeader>
           <TransactionForm
-            categories={categories}
+            categories={activeCategories}
+            isBusiness={isBusiness}
             noteSuggestions={noteSuggestions}
             onSubmit={addTransaction}
             onDone={() => {
@@ -324,6 +440,61 @@ function AppShellInner() {
               toast.success('Transaksi ditambahkan.')
             }}
           />
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={bizSetupOpen} onOpenChange={setBizSetupOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>
+              {archivedBusinessWorkspace
+                ? 'Aktifkan Kembali Mode Bisnis'
+                : 'Aktifkan Mode Bisnis'}
+            </DialogTitle>
+            <DialogDescription>
+              {archivedBusinessWorkspace
+                ? 'Buku bisnis sebelumnya tersimpan aman. Aktifkan lagi untuk melanjutkan.'
+                : 'Pembukuan usaha, nota, dan invoice akan dipisah dari buku pribadi.'}
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleActivateBusiness} className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="biz-setup-name">Nama usaha</Label>
+              <Input
+                id="biz-setup-name"
+                value={bizName}
+                onChange={(e) => setBizName(e.target.value)}
+                placeholder="mis. CV Tani Makmur Sejahtera"
+              />
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="biz-setup-kind">Jenis usaha (opsional)</Label>
+              <Input
+                id="biz-setup-kind"
+                value={bizKind}
+                onChange={(e) => setBizKind(e.target.value)}
+                placeholder="mis. Pertanian / Retail / Jasa"
+              />
+            </div>
+            {bizErr && (
+              <p className="rounded-md bg-expense-muted px-3 py-2 text-xs font-medium text-expense-foreground">
+                {bizErr}
+              </p>
+            )}
+            <DialogFooter>
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setBizSetupOpen(false)}
+              >
+                Batal
+              </Button>
+              <Button type="submit" disabled={bizSaving}>
+                {bizSaving && <Loader2 className="h-4 w-4 animate-spin" />}
+                {archivedBusinessWorkspace ? 'Pulihkan Buku Bisnis' : 'Aktifkan'}
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
     </>

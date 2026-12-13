@@ -15,24 +15,24 @@ interface HelpDialogProps {
 
 const TERMS = [
   {
+    title: 'Buku Pribadi & Bisnis',
+    desc: 'Keuangan pribadi dan pembukuan usaha dipisahkan sepenuhnya per buku (transaksi, kategori, saldo awal, dan nota terpisah).',
+  },
+  {
     title: 'Dashboard & Catat Cepat',
-    desc: 'Ringkasan pemasukan, pengeluaran, grafik perbandingan, dan form cepat untuk mencatat transaksi harian dalam hitungan detik.',
+    desc: 'Ringkasan pemasukan, pengeluaran, grafik perbandingan, serta form cepat mencatat transaksi harian lengkap dengan tombol Urungkan.',
   },
   {
-    title: 'Transaksi & Pencarian',
-    desc: 'Daftar pemasukan/pengeluaran bulanan. Kolom cari mendukung pencarian lintas seluruh waktu tanpa terbatasi bulan yang dibuka.',
+    title: 'Nota & Invoice (Buku Bisnis)',
+    desc: 'Buat Struk Thermal atau Invoice A4 siap cetak. Nota Lunas otomatis mencatat pemasukan; membatalkan nota juga membatalkan transaksinya.',
   },
   {
-    title: 'Saldo Awal (Sisa Bulan Lalu)',
-    desc: 'Dihitung otomatis dari sisa bulan sebelumnya dan digabung ke pemasukan bulan berjalan. Bisa diubah manual per bulan jika perlu.',
+    title: 'Profil Usaha',
+    desc: 'Mengatur kop dokumen, rekening bank, penanda tangan, ukuran kertas struk (58/80 mm), serta status PKP untuk PPN invoice.',
   },
   {
-    title: 'Kategori',
-    desc: 'Kelompok pemasukan dan pengeluaran yang dipakai pada filter, grafik rincian, serta tren per kategori.',
-  },
-  {
-    title: 'Impor / Ekspor',
-    desc: 'Ekspor laporan rapi ke Excel (.xlsx), PDF, atau Word (.docx), serta impor mutasi dari Excel/CSV.',
+    title: 'Batal & Arsip',
+    desc: 'Transaksi dan nota dibatalkan beserta alasannya (tidak dihapus permanen), sedangkan kategori diarsipkan dan dapat dipulihkan.',
   },
 ]
 

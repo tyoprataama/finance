@@ -11,7 +11,7 @@ import {
 } from 'recharts'
 import { toast } from 'sonner'
 import { useFinanceData } from '@/context/FinanceDataContext'
-import { balanceBefore } from '@/utils/balance'
+import { summarizeRangeBalance } from '@/utils/balance'
 import {
   fmtIn,
   fmtNet,
@@ -120,16 +120,17 @@ const barChartConfig = {
 
 export default function Dashboard() {
   const {
-    transactions,
-    categories,
+    activeTransactions: transactions,
+    activeCategories: categories,
     overrides,
+    isBusiness,
     noteSuggestions,
     loading,
     error,
     reloadAll,
     addTransaction,
     addTransactionWithId,
-    deleteTransaction,
+    voidTransaction,
   } = useFinanceData()
 
   const now = useMemo(() => new Date(), [])
@@ -244,19 +245,16 @@ export default function Dashboard() {
     [transactions, startISO, endISO],
   )
 
-  const totalIncome = filtered
-    .filter((t) => t.type === 'income')
-    .reduce((s, t) => s + Number(t.amount), 0)
-  const totalExpense = filtered
-    .filter((t) => t.type === 'expense')
-    .reduce((s, t) => s + Number(t.amount), 0)
-
-  const opening = useMemo(
-    () => balanceBefore(transactions, overrides, startISO),
-    [transactions, overrides, startISO],
+  const {
+    income: totalIncome,
+    expense: totalExpense,
+    closing: netBalance,
+    effectiveOpening: opening,
+    incomeWithCarry,
+  } = useMemo(
+    () => summarizeRangeBalance(transactions, overrides, startISO, endISO),
+    [transactions, overrides, startISO, endISO],
   )
-  const incomeWithCarry = totalIncome + opening
-  const netBalance = incomeWithCarry - totalExpense
 
   const trendCategory = useMemo(() => {
     if (categories.length === 0) return null
@@ -421,7 +419,10 @@ export default function Dashboard() {
               if (undone) return
               undone = true
               void (async () => {
-                const delErr = await deleteTransaction(createdId)
+                const delErr = await voidTransaction(
+                  createdId,
+                  'Diurungkan dari catat cepat',
+                )
                 if (delErr) toast.error(delErr)
                 else toast('Transaksi dibatalkan.')
               })()
@@ -474,6 +475,7 @@ export default function Dashboard() {
             </DialogHeader>
             <TransactionForm
               categories={categories}
+              isBusiness={isBusiness}
               noteSuggestions={noteSuggestions}
               onSubmit={addTransaction}
               onDone={() => {

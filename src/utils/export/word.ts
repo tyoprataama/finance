@@ -95,7 +95,7 @@ export async function exportWord(
         cell([txt(row.typeLabel)], { fill }),
         cell([txt(row.category)], { fill }),
         cell([txt(row.note)], { fill }),
-        cell([txt(row.income ? formatIDR(row.income) : '', { color: row.income ? POS : MUTED })], { fill, align: R }),
+        cell([txt(row.income ? formatIDR(row.income) : '', { color: row.income ? (row.income > 0 ? POS : NEG) : MUTED })], { fill, align: R }),
         cell([txt(row.expense ? formatIDR(row.expense) : '', { color: row.expense ? NEG : MUTED })], { fill, align: R }),
         cell([txt(formatIDR(row.balance))], { fill, align: R }),
       ],

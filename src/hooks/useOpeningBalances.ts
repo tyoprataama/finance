@@ -1,25 +1,35 @@
 import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/context/AuthContext'
-import { demoSetOpening, getDemoOpenings, subscribeDemo } from '@/lib/demo'
+import {
+  DEMO_PERSONAL_WS_ID,
+  demoSetOpening,
+  getDemoOpenings,
+  subscribeDemo,
+} from '@/lib/demo'
 
 /**
- * Editable per-month opening balances ("sisa bulan lalu"), keyed by 'YYYY-MM'.
- * When a month has no override, the value is auto-computed as a running
- * carry-over (see utils/balance.ts).
+ * Editable per-month opening balances ("sisa bulan lalu"), scoped per workspace
+ * and keyed by 'YYYY-MM'.
  */
-export function useOpeningBalances() {
+export function useOpeningBalances(workspaceId: string | undefined) {
   const { user, demo } = useAuth()
+  const wsId = workspaceId ?? (demo ? DEMO_PERSONAL_WS_ID : undefined)
   const [overrides, setOverrides] = useState<Record<string, number>>({})
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState<string | null>(null)
-  const hasLoadedRef = useRef(false)
+  const loadedWsRef = useRef<string | null>(null)
 
   const load = useCallback(async () => {
+    if (!wsId) {
+      setOverrides({})
+      setLoading(false)
+      return
+    }
     if (demo) {
-      setOverrides(getDemoOpenings())
+      setOverrides(getDemoOpenings(wsId))
       setError(null)
-      hasLoadedRef.current = true
+      loadedWsRef.current = wsId
       setLoading(false)
       return
     }
@@ -28,11 +38,12 @@ export function useOpeningBalances() {
       return
     }
     setError(null)
-    if (!hasLoadedRef.current) setLoading(true)
+    if (loadedWsRef.current !== wsId) setLoading(true)
 
     const { data, error: err } = await supabase
       .from('finance_monthly_balances')
       .select('month, opening_balance')
+      .eq('workspace_id', wsId)
     if (err) {
       setError(err.message)
     } else if (data) {
@@ -44,39 +55,51 @@ export function useOpeningBalances() {
         map[row.month] = Number(row.opening_balance)
       }
       setOverrides(map)
-      hasLoadedRef.current = true
+      loadedWsRef.current = wsId
     }
     setLoading(false)
-  }, [user, demo])
+  }, [user, demo, wsId])
 
   useEffect(() => {
     void load()
-    if (demo) {
-      return subscribeDemo(() => setOverrides(getDemoOpenings()))
+    if (demo && wsId) {
+      return subscribeDemo(() => setOverrides(getDemoOpenings(wsId)))
     }
-  }, [load, demo])
+  }, [load, demo, wsId])
 
   const setOverride = useCallback(
-    async (month: string, amount: number | null): Promise<void> => {
+    async (month: string, amount: number | null): Promise<string | null> => {
+      if (!wsId) return 'Buku belum dipilih.'
       if (demo) {
-        demoSetOpening(month, amount)
-        return
+        demoSetOpening(month, amount, wsId)
+        return null
       }
-      if (!user) return
+      if (!user) return 'Sesi tidak aktif.'
       if (amount == null) {
-        await supabase
+        const { error: err } = await supabase
           .from('finance_monthly_balances')
           .delete()
+          .eq('workspace_id', wsId)
           .eq('month', month)
+        if (err) return err.message
       } else {
-        await supabase.from('finance_monthly_balances').upsert(
-          { user_id: user.id, month, opening_balance: amount },
-          { onConflict: 'user_id,month' },
-        )
+        const { error: err } = await supabase
+          .from('finance_monthly_balances')
+          .upsert(
+            {
+              user_id: user.id,
+              workspace_id: wsId,
+              month,
+              opening_balance: amount,
+            },
+            { onConflict: 'workspace_id,month' },
+          )
+        if (err) return err.message
       }
       await load()
+      return null
     },
-    [user, demo, load],
+    [user, demo, wsId, load],
   )
 
   return { overrides, loading, error, reload: load, setOverride }

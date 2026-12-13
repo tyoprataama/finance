@@ -72,8 +72,9 @@ const now = new Date()
 
 export default function ImportExportPage() {
   const {
-    transactions,
-    categories,
+    activeWorkspace,
+    activeTransactions: transactions,
+    activeCategories: categories,
     overrides,
     loading,
     error,
@@ -162,6 +163,9 @@ export default function ImportExportPage() {
       categories,
       periodLabel: exportRange.label,
       opening,
+      overrides,
+      startISO: exportRange.start,
+      endISO: exportRange.end,
     })
     return { rows, report }
   }, [transactions, overrides, categories, exportRange])
@@ -217,7 +221,7 @@ export default function ImportExportPage() {
 
   async function handleImportCommit() {
     if (!parsed || parsed.rows.length === 0) return
-    const res = await importRows(parsed.rows, categories)
+    const res = await importRows(parsed.rows, categories, activeWorkspace?.id)
     setResult(res)
     await Promise.all([reloadTransactions(), reloadCategories()])
     toast.success(`${res.imported} transaksi berhasil diimpor.`)
