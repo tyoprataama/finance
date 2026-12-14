@@ -1,25 +1,44 @@
 import { useMemo, useState, type FormEvent } from 'react'
-import { History, Loader2, Plus } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
+import {
+  AlertTriangle,
+  ClipboardCheck,
+  History,
+  Loader2,
+  PackageMinus,
+  Plus,
+} from 'lucide-react'
 import { toast } from 'sonner'
 import { useFinanceData } from '@/context/FinanceDataContext'
 import { useProcurement } from '@/hooks/useProcurement'
-import type { ProcItem } from '@/types'
+import type { ProcItem, StockMovement, StockOutReason } from '@/types'
 import {
   formatDateShortID,
   formatIDR,
   formatNominalDraft,
   groupThousands,
   parseNominalInput,
+  todayISO,
 } from '@/utils/format'
 import { parseQtyInput } from '@/utils/receipt'
+import {
+  STOCK_OUT_REASONS,
+  canVoidStockMovement,
+  isItemLowStock,
+  parseNonNegativeQtyInput,
+  validateStockOpnameInput,
+  validateStockOutInput,
+} from '@/utils/procurement'
 import { ItemsSkeleton } from '@/components/PageSkeletons'
 import { ErrorState } from '@/components/ErrorState'
 import { FadeIn } from '@/components/FadeUp'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
 import { Input } from '@/components/ui/input'
 import { Label } from '@/components/ui/label'
+import { Textarea } from '@/components/ui/textarea'
 import {
   Select,
   SelectContent,
@@ -62,11 +81,35 @@ const DEFAULT_CATEGORIES = [
   'Operasional',
 ] as const
 
+function ledgerTypeLabel(refType: string): string {
+  switch (refType) {
+    case 'opening':
+      return 'Stok awal'
+    case 'grn':
+      return 'Penerimaan'
+    case 'grn_void':
+      return 'Batal terima'
+    case 'stock_out':
+      return 'Barang keluar'
+    case 'stock_out_void':
+      return 'Batal keluar'
+    case 'stock_opname':
+      return 'Stok opname'
+    case 'stock_opname_void':
+      return 'Batal opname'
+    default:
+      return refType
+  }
+}
+
 export default function ItemsPage() {
+  const navigate = useNavigate()
   const { activeWorkspace, isBusiness, activeCategories } = useFinanceData()
   const {
     items,
     stockLedger,
+    stockMovements,
+    stockSchemaMissing,
     loading,
     error,
     reload,
@@ -74,6 +117,9 @@ export default function ItemsPage() {
     updateItem,
     archiveItem,
     restoreItem,
+    createStockOut,
+    createStockOpname,
+    voidStockMovement,
   } = useProcurement(activeWorkspace?.id, isBusiness)
 
   const [showArchived, setShowArchived] = useState(false)
@@ -86,9 +132,35 @@ export default function ItemsPage() {
   const [bUnit, setBUnit] = useState<string>('sak')
   const [bPriceRaw, setBPriceRaw] = useState('100.000')
   const [bStockRaw, setBStockRaw] = useState('0')
+  const [bMinStockRaw, setBMinStockRaw] = useState('0')
   const [bErr, setBErr] = useState<string | null>(null)
   const [saving, setSaving] = useState(false)
   const [archiveTarget, setArchiveTarget] = useState<ProcItem | null>(null)
+
+  // Modal Barang Keluar
+  const [outOpen, setOutOpen] = useState(false)
+  const [outItemId, setOutItemId] = useState('')
+  const [outQtyRaw, setOutQtyRaw] = useState('1')
+  const [outDate, setOutDate] = useState(todayISO())
+  const [outReason, setOutReason] = useState<StockOutReason>('usage')
+  const [outNote, setOutNote] = useState('')
+  const [outErr, setOutErr] = useState<string | null>(null)
+  const [savingOut, setSavingOut] = useState(false)
+
+  // Modal Stok Opname
+  const [opnOpen, setOpnOpen] = useState(false)
+  const [opnItemId, setOpnItemId] = useState('')
+  const [opnPhysRaw, setOpnPhysRaw] = useState('')
+  const [opnDate, setOpnDate] = useState(todayISO())
+  const [opnNote, setOpnNote] = useState('')
+  const [opnErr, setOpnErr] = useState<string | null>(null)
+  const [savingOpn, setSavingOpn] = useState(false)
+
+  // Modal Batalkan Mutasi Stok Manual
+  const [voidTarget, setVoidTarget] = useState<StockMovement | null>(null)
+  const [voidReason, setVoidReason] = useState('')
+  const [voidErr, setVoidErr] = useState<string | null>(null)
+  const [savingVoid, setSavingVoid] = useState(false)
 
   // Modal Mutasi Stok
   const [stockModalOpen, setStockModalOpen] = useState(false)
@@ -106,6 +178,11 @@ export default function ItemsPage() {
     return [...names]
   }, [expenseCategories])
 
+  const activeItems = useMemo(
+    () => items.filter((it) => !it.archived_at),
+    [items],
+  )
+
   const visibleItems = useMemo(
     () => items.filter((it) => showArchived || !it.archived_at),
     [items, showArchived],
@@ -116,15 +193,67 @@ export default function ItemsPage() {
     [items, stockItemId],
   )
 
+  const outItem = useMemo(
+    () => activeItems.find((i) => i.id === outItemId) ?? null,
+    [activeItems, outItemId],
+  )
+
+  const outPreview = useMemo(() => {
+    if (!outItem) return null
+    const parsed = parseQtyInput(outQtyRaw)
+    if (!parsed.valid) return { valid: false, error: parsed.error, stockAfter: outItem.stock }
+    return validateStockOutInput(outItem, {
+      date: outDate,
+      qty: parsed.value,
+      reason_code: outReason,
+    })
+  }, [outItem, outQtyRaw, outDate, outReason])
+
+  const opnItem = useMemo(
+    () => activeItems.find((i) => i.id === opnItemId) ?? null,
+    [activeItems, opnItemId],
+  )
+
+  const opnPreview = useMemo(() => {
+    if (!opnItem) return null
+    const parsed = opnPhysRaw.trim()
+      ? parseNonNegativeQtyInput(opnPhysRaw)
+      : { valid: false, value: 0, error: null }
+    if (!parsed.valid) return null
+    return validateStockOpnameInput(opnItem, {
+      date: opnDate,
+      physical_stock: parsed.value,
+    })
+  }, [opnItem, opnPhysRaw, opnDate])
+
   const ledgerRows = useMemo(() => {
     const itemMap = new Map(items.map((i) => [i.id, i]))
+    const movMap = new Map<string, StockMovement>()
+    for (const m of stockMovements) {
+      movMap.set(`${m.item_id}:${m.number}`, m)
+    }
     return stockLedger
       .filter((entry) => !stockItemId || entry.item_id === stockItemId)
-      .map((entry) => ({
-        ...entry,
-        itemName: itemMap.get(entry.item_id)?.name ?? 'Barang',
-      }))
-  }, [stockLedger, items, stockItemId])
+      .slice()
+      .sort(
+        (a, b) =>
+          b.date.localeCompare(a.date) ||
+          b.created_at.localeCompare(a.created_at),
+      )
+      .map((entry) => {
+        const it = itemMap.get(entry.item_id)
+        const movement =
+          entry.ref_type === 'stock_out' || entry.ref_type === 'stock_opname'
+            ? movMap.get(`${entry.item_id}:${entry.ref_code}`) ?? null
+            : null
+        return {
+          ...entry,
+          itemName: it?.name ?? 'Barang',
+          itemUnit: it?.unit ?? '',
+          movement,
+        }
+      })
+  }, [stockLedger, stockMovements, items, stockItemId])
 
   function openNewItem() {
     setEditing(null)
@@ -133,6 +262,7 @@ export default function ItemsPage() {
     setBUnit('sak')
     setBPriceRaw('100.000')
     setBStockRaw('0')
+    setBMinStockRaw('0')
     setBErr(null)
     setFormOpen(true)
   }
@@ -144,6 +274,7 @@ export default function ItemsPage() {
     setBUnit(it.unit || 'unit')
     setBPriceRaw(groupThousands(String(Math.round(it.ref_price))))
     setBStockRaw(String(it.stock))
+    setBMinStockRaw(String(it.min_stock ?? 0))
     setBErr(null)
     setFormOpen(true)
   }
@@ -179,6 +310,15 @@ export default function ItemsPage() {
       }
     }
 
+    const parsedMinStock = parseNonNegativeQtyInput(bMinStockRaw)
+    if (!parsedMinStock.valid) {
+      setBErr(
+        parsedMinStock.error?.replace('Jumlah', 'Stok minimum') ??
+          'Stok minimum tidak valid.',
+      )
+      return
+    }
+
     const matchedExpCat = expenseCategories.find((c) => c.name === bCategory)
     setSaving(true)
     const err = editing
@@ -188,6 +328,7 @@ export default function ItemsPage() {
           expense_category_id: matchedExpCat?.id ?? editing.expense_category_id,
           unit: bUnit,
           ref_price: parsedPrice.value,
+          min_stock: parsedMinStock.value,
         })
       : await createItem({
           name: bName.trim(),
@@ -196,6 +337,7 @@ export default function ItemsPage() {
           unit: bUnit,
           ref_price: parsedPrice.value,
           stock: stockVal,
+          min_stock: parsedMinStock.value,
         })
     setSaving(false)
     if (err) {
@@ -229,6 +371,146 @@ export default function ItemsPage() {
     setStockModalOpen(true)
   }
 
+  function openStockOut(prefillItemId?: string) {
+    const firstValid =
+      (prefillItemId
+        ? activeItems.find((i) => i.id === prefillItemId)
+        : undefined) ??
+      activeItems.find((i) => i.stock > 0) ??
+      activeItems[0]
+    setOutItemId(firstValid?.id ?? '')
+    setOutQtyRaw('1')
+    setOutDate(todayISO())
+    setOutReason('usage')
+    setOutNote('')
+    setOutErr(null)
+    setOutOpen(true)
+  }
+
+  function openStockOpname(prefillItemId?: string) {
+    const firstValid =
+      (prefillItemId
+        ? activeItems.find((i) => i.id === prefillItemId)
+        : undefined) ?? activeItems[0]
+    setOpnItemId(firstValid?.id ?? '')
+    setOpnPhysRaw(firstValid ? String(firstValid.stock) : '0')
+    setOpnDate(todayISO())
+    setOpnNote('')
+    setOpnErr(null)
+    setOpnOpen(true)
+  }
+
+  async function handleSaveStockOut(e: FormEvent) {
+    e.preventDefault()
+    setOutErr(null)
+    const parsedQty = parseQtyInput(outQtyRaw)
+    if (!parsedQty.valid) {
+      setOutErr(
+        parsedQty.error?.replace('Qty', 'Jumlah keluar') ??
+          'Jumlah keluar tidak valid.',
+      )
+      return
+    }
+    const check = validateStockOutInput(outItem, {
+      date: outDate,
+      qty: parsedQty.value,
+      reason_code: outReason,
+    })
+    if (!check.valid || !outItem) {
+      setOutErr(check.error ?? 'Data barang keluar tidak valid.')
+      return
+    }
+    setSavingOut(true)
+    const err = await createStockOut({
+      item_id: outItem.id,
+      date: outDate.trim(),
+      qty: parsedQty.value,
+      reason_code: outReason,
+      note: outNote.trim() || null,
+    })
+    setSavingOut(false)
+    if (err) {
+      setOutErr(err)
+      return
+    }
+    setOutOpen(false)
+    toast.success(`Barang keluar ${outItem.name} dicatat.`)
+  }
+
+  async function handleSaveStockOpname(e: FormEvent) {
+    e.preventDefault()
+    setOpnErr(null)
+    if (!opnPhysRaw.trim()) {
+      setOpnErr('Stok fisik wajib diisi.')
+      return
+    }
+    const parsedPhys = parseNonNegativeQtyInput(opnPhysRaw)
+    if (!parsedPhys.valid) {
+      setOpnErr(
+        parsedPhys.error?.replace('Jumlah', 'Stok fisik') ??
+          'Stok fisik tidak valid.',
+      )
+      return
+    }
+    const check = validateStockOpnameInput(opnItem, {
+      date: opnDate,
+      physical_stock: parsedPhys.value,
+    })
+    if (!check.valid || !opnItem) {
+      setOpnErr(check.error ?? 'Data stok opname tidak valid.')
+      return
+    }
+    setSavingOpn(true)
+    const err = await createStockOpname({
+      item_id: opnItem.id,
+      date: opnDate.trim(),
+      physical_stock: parsedPhys.value,
+      note: opnNote.trim() || null,
+    })
+    setSavingOpn(false)
+    if (err) {
+      setOpnErr(err)
+      return
+    }
+    setOpnOpen(false)
+    toast.success(`Stok opname ${opnItem.name} dicatat.`)
+  }
+
+  function openVoidMovement(mov: StockMovement) {
+    setVoidTarget(mov)
+    setVoidReason('')
+    const item = items.find((it) => it.id === mov.item_id)
+    if (item) {
+      const check = canVoidStockMovement(mov, Number(item.stock), item.unit)
+      setVoidErr(check.allowed ? null : check.error)
+    } else {
+      setVoidErr(null)
+    }
+  }
+
+  async function handleConfirmVoidMovement(e: FormEvent) {
+    e.preventDefault()
+    if (!voidTarget) return
+    const clean = voidReason.trim()
+    if (!clean) {
+      setVoidErr('Alasan pembatalan wajib diisi.')
+      return
+    }
+    setSavingVoid(true)
+    const err = await voidStockMovement(voidTarget.id, clean)
+    setSavingVoid(false)
+    if (err) {
+      setVoidErr(err)
+      return
+    }
+    setVoidTarget(null)
+    toast.success(`Mutasi ${voidTarget.number} dibatalkan.`)
+  }
+
+  function goCreatePrForItem(itemId: string) {
+    navigate(`/pengadaan?buat_pr=${encodeURIComponent(itemId)}`)
+  }
+
   if (loading) return <ItemsSkeleton />
   if (error) return <ErrorState message={error} onRetry={() => void reload()} />
 
@@ -255,6 +537,24 @@ export default function ItemsPage() {
           <Button
             type="button"
             variant="outline"
+            disabled={activeItems.length === 0 || stockSchemaMissing}
+            onClick={() => openStockOut()}
+          >
+            <PackageMinus className="h-4 w-4" />
+            Barang keluar
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
+            disabled={activeItems.length === 0 || stockSchemaMissing}
+            onClick={() => openStockOpname()}
+          >
+            <ClipboardCheck className="h-4 w-4" />
+            Stok opname
+          </Button>
+          <Button
+            type="button"
+            variant="outline"
             onClick={() => openStockHistory(null)}
           >
             <History className="h-4 w-4" />
@@ -266,6 +566,17 @@ export default function ItemsPage() {
           </Button>
         </div>
       </FadeIn>
+
+      {stockSchemaMissing && (
+        <div className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-muted px-3.5 py-2.5 text-xs text-warning">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            Fitur barang keluar, stok opname, dan stok minimum memerlukan
+            Migrasi 07 (<code>20261216_07_stock_movements.sql</code>) di SQL
+            Editor Supabase.
+          </span>
+        </div>
+      )}
 
       <FadeIn>
         <Card className="overflow-hidden">
@@ -299,13 +610,21 @@ export default function ItemsPage() {
                     <TableBody>
                       {visibleItems.map((it) => {
                         const archived = Boolean(it.archived_at)
+                        const lowStock = isItemLowStock(it)
                         return (
                           <TableRow
                             key={it.id}
                             className={archived ? 'opacity-60' : ''}
                           >
                             <TableCell className="font-semibold">
-                              {it.name}
+                              <div className="flex flex-wrap items-center gap-2">
+                                <span>{it.name}</span>
+                                {lowStock && (
+                                  <Badge className="border-transparent bg-warning-muted text-warning">
+                                    Perlu pesan ulang
+                                  </Badge>
+                                )}
+                              </div>
                             </TableCell>
                             <TableCell className="text-muted-foreground">
                               {it.category_name}
@@ -314,10 +633,26 @@ export default function ItemsPage() {
                               {formatIDR(it.ref_price)}/{it.unit}
                             </TableCell>
                             <TableCell className="text-right font-semibold tabular-nums">
-                              {it.stock} {it.unit}
+                              <div>
+                                {it.stock} {it.unit}
+                              </div>
+                              {Number(it.min_stock ?? 0) > 0 && (
+                                <div className="text-[11px] font-normal text-muted-foreground">
+                                  Min: {it.min_stock} {it.unit}
+                                </div>
+                              )}
                             </TableCell>
                             <TableCell className="text-right">
-                              <div className="flex justify-end gap-1.5">
+                              <div className="flex flex-wrap justify-end gap-1.5">
+                                {lowStock && (
+                                  <Button
+                                    type="button"
+                                    size="sm"
+                                    onClick={() => goCreatePrForItem(it.id)}
+                                  >
+                                    Buat permintaan
+                                  </Button>
+                                )}
                                 <Button
                                   type="button"
                                   variant="outline"
@@ -357,22 +692,46 @@ export default function ItemsPage() {
                 <div className="divide-y divide-border md:hidden">
                   {visibleItems.map((it) => {
                     const archived = Boolean(it.archived_at)
+                    const lowStock = isItemLowStock(it)
                     return (
                       <div
                         key={it.id}
                         className={`space-y-2 p-3.5 ${archived ? 'opacity-60' : ''}`}
                       >
                         <div className="flex items-start justify-between gap-2">
-                          <span className="font-semibold">{it.name}</span>
-                          <span className="font-bold tabular-nums">
-                            {it.stock} {it.unit}
-                          </span>
+                          <div className="min-w-0 space-y-1">
+                            <p className="font-semibold leading-snug">{it.name}</p>
+                            {lowStock && (
+                              <Badge className="border-transparent bg-warning-muted text-warning">
+                                Perlu pesan ulang
+                              </Badge>
+                            )}
+                          </div>
+                          <div className="shrink-0 text-right">
+                            <span className="font-bold tabular-nums">
+                              {it.stock} {it.unit}
+                            </span>
+                            {Number(it.min_stock ?? 0) > 0 && (
+                              <p className="text-[11px] text-muted-foreground tabular-nums">
+                                Min: {it.min_stock} {it.unit}
+                              </p>
+                            )}
+                          </div>
                         </div>
                         <div className="flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
                           <span>{it.category_name}</span>
                           <span>Acuan: {formatIDR(it.ref_price)}</span>
                         </div>
                         <div className="flex flex-wrap gap-2">
+                          {lowStock && (
+                            <Button
+                              type="button"
+                              size="sm"
+                              onClick={() => goCreatePrForItem(it.id)}
+                            >
+                              Buat permintaan
+                            </Button>
+                          )}
                           <Button
                             type="button"
                             variant="outline"
@@ -505,6 +864,21 @@ export default function ItemsPage() {
                 />
               </div>
             </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="b-min-stock">Stok minimum (0 = tidak dipantau)</Label>
+              <Input
+                id="b-min-stock"
+                type="text"
+                inputMode="decimal"
+                value={bMinStockRaw}
+                onChange={(e) => {
+                  setBMinStockRaw(e.target.value)
+                  if (bErr) setBErr(null)
+                }}
+                placeholder="0"
+                className="tabular-nums"
+              />
+            </div>
             {bErr && (
               <p className="text-xs font-medium text-expense-foreground">
                 {bErr}
@@ -541,19 +915,295 @@ export default function ItemsPage() {
         </DialogContent>
       </Dialog>
 
+      {/* Dialog Barang Keluar */}
+      <Dialog open={outOpen} onOpenChange={setOutOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Barang Keluar</DialogTitle>
+            <DialogDescription>
+              Kurangi stok untuk pemakaian, penjualan, atau barang rusak. Tidak
+              membuat transaksi uang atau Nota.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveStockOut} className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="out-item">Barang</Label>
+              <Select
+                value={outItemId}
+                onValueChange={(v) => {
+                  setOutItemId(v)
+                  if (outErr) setOutErr(null)
+                }}
+              >
+                <SelectTrigger id="out-item">
+                  <SelectValue placeholder="Pilih barang" />
+                </SelectTrigger>
+                <SelectContent>
+                  {activeItems.map((it) => (
+                    <SelectItem key={it.id} value={it.id}>
+                      {it.name} (stok: {it.stock} {it.unit})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="out-qty">
+                  Jumlah{outItem ? ` (${outItem.unit})` : ''}
+                </Label>
+                <Input
+                  id="out-qty"
+                  type="text"
+                  inputMode="decimal"
+                  value={outQtyRaw}
+                  onChange={(e) => {
+                    setOutQtyRaw(e.target.value)
+                    if (outErr) setOutErr(null)
+                  }}
+                  placeholder="1"
+                  className="tabular-nums"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="out-date">Tanggal</Label>
+                <Input
+                  id="out-date"
+                  type="date"
+                  value={outDate}
+                  onChange={(e) => {
+                    setOutDate(e.target.value)
+                    if (outErr) setOutErr(null)
+                  }}
+                />
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="out-reason">Alasan</Label>
+              <Select
+                value={outReason}
+                onValueChange={(v) => setOutReason(v as StockOutReason)}
+              >
+                <SelectTrigger id="out-reason">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  {STOCK_OUT_REASONS.map((r) => (
+                    <SelectItem key={r.value} value={r.value}>
+                      {r.label}
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="out-note">Catatan (opsional)</Label>
+              <Input
+                id="out-note"
+                value={outNote}
+                onChange={(e) => setOutNote(e.target.value)}
+                placeholder="mis. Pemupukan blok selatan"
+              />
+            </div>
+            {outItem && outPreview && (
+              <div
+                className={`rounded-lg border px-3 py-2 text-xs tabular-nums ${
+                  outPreview.valid
+                    ? 'border-border bg-muted/50 text-muted-foreground'
+                    : 'border-expense/40 bg-expense-muted text-expense-foreground'
+                }`}
+              >
+                {outPreview.valid ? (
+                  <>
+                    Stok saat ini: {outItem.stock} {outItem.unit} · Sisa setelah
+                    keluar: <strong>{outPreview.stockAfter}</strong>{' '}
+                    {outItem.unit}
+                  </>
+                ) : (
+                  outPreview.error
+                )}
+              </div>
+            )}
+            {outErr && (
+              <p className="text-xs font-medium text-expense-foreground">
+                {outErr}
+              </p>
+            )}
+            <DialogFooter className="gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setOutOpen(false)}
+                disabled={savingOut}
+              >
+                Batal
+              </Button>
+              <Button type="submit" disabled={savingOut}>
+                {savingOut && <Loader2 className="h-4 w-4 animate-spin" />}
+                Simpan keluar
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Stok Opname */}
+      <Dialog open={opnOpen} onOpenChange={setOpnOpen}>
+        <DialogContent className="max-w-md">
+          <DialogHeader>
+            <DialogTitle>Stok Opname</DialogTitle>
+            <DialogDescription>
+              Isi jumlah stok fisik hasil hitung ulang; selisih dengan stok
+              sistem dicatat otomatis.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleSaveStockOpname} className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="opn-item">Barang</Label>
+              <Select
+                value={opnItemId}
+                onValueChange={(v) => {
+                  setOpnItemId(v)
+                  const target = activeItems.find((i) => i.id === v)
+                  if (target) setOpnPhysRaw(String(target.stock))
+                  if (opnErr) setOpnErr(null)
+                }}
+              >
+                <SelectTrigger id="opn-item">
+                  <SelectValue placeholder="Pilih barang" />
+                </SelectTrigger>
+                <SelectContent>
+                  {activeItems.map((it) => (
+                    <SelectItem key={it.id} value={it.id}>
+                      {it.name} (sistem: {it.stock} {it.unit})
+                    </SelectItem>
+                  ))}
+                </SelectContent>
+              </Select>
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
+                <Label htmlFor="opn-phys">
+                  Stok fisik{opnItem ? ` (${opnItem.unit})` : ''}
+                </Label>
+                <Input
+                  id="opn-phys"
+                  type="text"
+                  inputMode="decimal"
+                  value={opnPhysRaw}
+                  onChange={(e) => {
+                    setOpnPhysRaw(e.target.value)
+                    if (opnErr) setOpnErr(null)
+                  }}
+                  placeholder="0"
+                  className="tabular-nums"
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="opn-date">Tanggal</Label>
+                <Input
+                  id="opn-date"
+                  type="date"
+                  value={opnDate}
+                  onChange={(e) => {
+                    setOpnDate(e.target.value)
+                    if (opnErr) setOpnErr(null)
+                  }}
+                />
+              </div>
+            </div>
+            <div className="space-y-1.5">
+              <Label htmlFor="opn-note">Catatan (opsional)</Label>
+              <Input
+                id="opn-note"
+                value={opnNote}
+                onChange={(e) => setOpnNote(e.target.value)}
+                placeholder="mis. Hitung ulang bulanan"
+              />
+            </div>
+            {opnItem && opnPreview && (
+              <div className="rounded-lg border border-border bg-muted/50 px-3 py-2 text-xs text-muted-foreground tabular-nums">
+                Stok sistem: {opnItem.stock} {opnItem.unit} · Selisih:{' '}
+                <strong
+                  className={
+                    opnPreview.delta > 0
+                      ? 'text-income-foreground'
+                      : opnPreview.delta < 0
+                        ? 'text-expense-foreground'
+                        : 'text-foreground'
+                  }
+                >
+                  {opnPreview.delta > 0
+                    ? `+${opnPreview.delta}`
+                    : opnPreview.delta < 0
+                      ? `−${Math.abs(opnPreview.delta)}`
+                      : '0 (Sesuai)'}
+                </strong>{' '}
+                {opnItem.unit}
+              </div>
+            )}
+            {opnErr && (
+              <p className="text-xs font-medium text-expense-foreground">
+                {opnErr}
+              </p>
+            )}
+            <DialogFooter className="gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setOpnOpen(false)}
+                disabled={savingOpn}
+              >
+                Batal
+              </Button>
+              <Button type="submit" disabled={savingOpn}>
+                {savingOpn && <Loader2 className="h-4 w-4 animate-spin" />}
+                Simpan opname
+              </Button>
+            </DialogFooter>
+          </form>
+        </DialogContent>
+      </Dialog>
+
       {/* Dialog Riwayat / Mutasi Stok */}
       <Dialog open={stockModalOpen} onOpenChange={setStockModalOpen}>
-        <DialogContent className="max-h-[90vh] max-w-2xl overflow-y-auto">
+        <DialogContent className="max-h-[90vh] max-w-3xl overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
               {stockFocusItem ? `Mutasi: ${stockFocusItem.name}` : 'Riwayat Stok'}
             </DialogTitle>
             <DialogDescription>
               {stockFocusItem
-                ? `Stok saat ini: ${stockFocusItem.stock} ${stockFocusItem.unit}`
-                : 'Semua mutasi stok awal, masuk, dan pembatalan.'}
+                ? `Stok saat ini: ${stockFocusItem.stock} ${stockFocusItem.unit}${
+                    Number(stockFocusItem.min_stock ?? 0) > 0
+                      ? ` · Minimum: ${stockFocusItem.min_stock} ${stockFocusItem.unit}`
+                      : ''
+                  }`
+                : 'Semua mutasi stok awal, penerimaan, barang keluar, opname, dan pembatalan.'}
             </DialogDescription>
           </DialogHeader>
+          {stockFocusItem && !stockFocusItem.archived_at && !stockSchemaMissing && (
+            <div className="flex flex-wrap gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => openStockOut(stockFocusItem.id)}
+              >
+                <PackageMinus className="h-4 w-4" />
+                Barang keluar
+              </Button>
+              <Button
+                type="button"
+                variant="outline"
+                size="sm"
+                onClick={() => openStockOpname(stockFocusItem.id)}
+              >
+                <ClipboardCheck className="h-4 w-4" />
+                Stok opname
+              </Button>
+            </div>
+          )}
           {ledgerRows.length === 0 ? (
             <p className="rounded-lg border border-border bg-muted/40 p-6 text-center text-xs text-muted-foreground">
               Belum ada riwayat mutasi stok.
@@ -566,66 +1216,139 @@ export default function ItemsPage() {
                     <TableRow>
                       <TableHead>Tanggal</TableHead>
                       <TableHead>Barang</TableHead>
-                      <TableHead>Referensi</TableHead>
+                      <TableHead>Referensi &amp; Keterangan</TableHead>
                       <TableHead className="text-right">Perubahan</TableHead>
                       <TableHead className="text-right">Stok akhir</TableHead>
+                      <TableHead className="text-right">Aksi</TableHead>
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {ledgerRows.map((row) => (
-                      <TableRow key={row.id}>
-                        <TableCell className="text-muted-foreground">
-                          {formatDateShortID(row.date)}
-                        </TableCell>
-                        <TableCell className="font-medium">
-                          {row.itemName}
-                        </TableCell>
-                        <TableCell>{row.ref_code}</TableCell>
-                        <TableCell
-                          className={`text-right font-semibold tabular-nums ${
-                            row.delta >= 0
-                              ? 'text-income-foreground'
-                              : 'text-expense-foreground'
-                          }`}
-                        >
-                          {row.delta >= 0 ? '+' : '−'}
-                          {Math.abs(row.delta)}
-                        </TableCell>
-                        <TableCell className="text-right font-semibold tabular-nums">
-                          {row.stock_after}
-                        </TableCell>
-                      </TableRow>
-                    ))}
+                    {ledgerRows.map((row) => {
+                      const mov = row.movement
+                      return (
+                        <TableRow key={row.id}>
+                          <TableCell className="whitespace-nowrap text-muted-foreground">
+                            {formatDateShortID(row.date)}
+                          </TableCell>
+                          <TableCell className="font-medium">
+                            {row.itemName}
+                          </TableCell>
+                          <TableCell>
+                            <div className="flex flex-wrap items-center gap-1.5">
+                              <span className="font-medium">{row.ref_code}</span>
+                              <Badge variant="outline" className="text-[11px]">
+                                {ledgerTypeLabel(row.ref_type)}
+                              </Badge>
+                              {mov?.voided_at && (
+                                <Badge className="border-transparent bg-expense-muted text-[11px] text-expense-foreground">
+                                  Dibatalkan
+                                </Badge>
+                              )}
+                            </div>
+                            {row.note && (
+                              <p className="mt-0.5 text-xs text-muted-foreground">
+                                {row.note}
+                              </p>
+                            )}
+                          </TableCell>
+                          <TableCell
+                            className={`text-right font-semibold tabular-nums ${
+                              row.delta > 0
+                                ? 'text-income-foreground'
+                                : row.delta < 0
+                                  ? 'text-expense-foreground'
+                                  : 'text-muted-foreground'
+                            }`}
+                          >
+                            {row.delta > 0 ? '+' : row.delta < 0 ? '−' : ''}
+                            {Math.abs(row.delta)}
+                          </TableCell>
+                          <TableCell className="text-right font-semibold tabular-nums">
+                            {row.stock_after}
+                          </TableCell>
+                          <TableCell className="text-right">
+                            {mov && !mov.voided_at ? (
+                              <Button
+                                type="button"
+                                variant="ghost"
+                                size="sm"
+                                className="text-expense-foreground hover:bg-expense-muted"
+                                onClick={() => openVoidMovement(mov)}
+                              >
+                                Batalkan
+                              </Button>
+                            ) : (
+                              <span className="text-xs text-muted-foreground">
+                                —
+                              </span>
+                            )}
+                          </TableCell>
+                        </TableRow>
+                      )
+                    })}
                   </TableBody>
                 </Table>
               </div>
               <div className="space-y-2 md:hidden">
-                {ledgerRows.map((row) => (
-                  <div
-                    key={row.id}
-                    className="space-y-1 rounded-lg border border-border p-3"
-                  >
-                    <div className="flex justify-between gap-2">
-                      <span className="font-semibold">{row.itemName}</span>
-                      <span
-                        className={`font-bold tabular-nums ${
-                          row.delta >= 0
-                            ? 'text-income-foreground'
-                            : 'text-expense-foreground'
-                        }`}
-                      >
-                        {row.delta >= 0 ? '+' : '−'}
-                        {Math.abs(row.delta)}
-                      </span>
+                {ledgerRows.map((row) => {
+                  const mov = row.movement
+                  return (
+                    <div
+                      key={row.id}
+                      className="space-y-1.5 rounded-lg border border-border p-3"
+                    >
+                      <div className="flex justify-between gap-2">
+                        <span className="font-semibold">{row.itemName}</span>
+                        <span
+                          className={`font-bold tabular-nums ${
+                            row.delta > 0
+                              ? 'text-income-foreground'
+                              : row.delta < 0
+                                ? 'text-expense-foreground'
+                                : 'text-muted-foreground'
+                          }`}
+                        >
+                          {row.delta > 0 ? '+' : row.delta < 0 ? '−' : ''}
+                          {Math.abs(row.delta)}
+                        </span>
+                      </div>
+                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
+                        <span>
+                          {formatDateShortID(row.date)} · {row.ref_code}
+                        </span>
+                        <Badge variant="outline" className="text-[11px]">
+                          {ledgerTypeLabel(row.ref_type)}
+                        </Badge>
+                        {mov?.voided_at && (
+                          <Badge className="border-transparent bg-expense-muted text-[11px] text-expense-foreground">
+                            Dibatalkan
+                          </Badge>
+                        )}
+                      </div>
+                      {row.note && (
+                        <p className="text-xs text-muted-foreground">
+                          {row.note}
+                        </p>
+                      )}
+                      <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
+                        <span className="text-muted-foreground tabular-nums">
+                          Akhir: {row.stock_after} {row.itemUnit}
+                        </span>
+                        {mov && !mov.voided_at && (
+                          <Button
+                            type="button"
+                            variant="outline"
+                            size="sm"
+                            className="text-expense-foreground hover:bg-expense-muted"
+                            onClick={() => openVoidMovement(mov)}
+                          >
+                            Batalkan
+                          </Button>
+                        )}
+                      </div>
                     </div>
-                    <div className="flex justify-between text-xs text-muted-foreground">
-                      <span>
-                        {formatDateShortID(row.date)} · {row.ref_code}
-                      </span>
-                      <span>Akhir: {row.stock_after}</span>
-                    </div>
-                  </div>
-                ))}
+                  )
+                })}
               </div>
             </>
           )}
@@ -638,6 +1361,65 @@ export default function ItemsPage() {
               Tutup
             </Button>
           </DialogFooter>
+        </DialogContent>
+      </Dialog>
+
+      {/* Dialog Alasan Batalkan Mutasi Stok */}
+      <Dialog
+        open={Boolean(voidTarget)}
+        onOpenChange={(o) => {
+          if (!o) {
+            setVoidTarget(null)
+            setVoidErr(null)
+          }
+        }}
+      >
+        <DialogContent className="max-w-sm">
+          <DialogHeader>
+            <DialogTitle>Batalkan {voidTarget?.number}?</DialogTitle>
+            <DialogDescription>
+              Riwayat lama tidak dihapus. Sistem akan mencatat baris pembalik dan
+              mengembalikan perubahan stok.
+            </DialogDescription>
+          </DialogHeader>
+          <form onSubmit={handleConfirmVoidMovement} className="space-y-3">
+            <div className="space-y-1.5">
+              <Label htmlFor="void-mov-reason">Alasan pembatalan</Label>
+              <Textarea
+                id="void-mov-reason"
+                rows={3}
+                value={voidReason}
+                onChange={(e) => {
+                  setVoidReason(e.target.value)
+                  if (voidErr) setVoidErr(null)
+                }}
+                placeholder="mis. Salah pilih barang atau salah hitung"
+              />
+            </div>
+            {voidErr && (
+              <p className="text-xs font-medium text-expense-foreground">
+                {voidErr}
+              </p>
+            )}
+            <DialogFooter className="gap-2">
+              <Button
+                type="button"
+                variant="outline"
+                onClick={() => setVoidTarget(null)}
+                disabled={savingVoid}
+              >
+                Tutup
+              </Button>
+              <Button
+                type="submit"
+                variant="destructive"
+                disabled={savingVoid}
+              >
+                {savingVoid && <Loader2 className="h-4 w-4 animate-spin" />}
+                Batalkan mutasi
+              </Button>
+            </DialogFooter>
+          </form>
         </DialogContent>
       </Dialog>
 

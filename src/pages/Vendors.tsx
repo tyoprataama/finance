@@ -473,7 +473,7 @@ export default function VendorsPage() {
                   setVName(e.target.value)
                   if (vErr) setVErr(null)
                 }}
-                placeholder="mis. CV Pemasok Utama"
+                placeholder="mis. PT Pemasok Utama"
               />
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">

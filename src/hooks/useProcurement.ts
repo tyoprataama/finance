@@ -16,6 +16,9 @@ import type {
   Quote,
   QuoteInput,
   StockLedgerEntry,
+  StockMovement,
+  StockOpnameInput,
+  StockOutInput,
   Vendor,
   VendorInput,
   VendorInvoice,
@@ -33,6 +36,8 @@ import {
   demoCreateGrn,
   demoCreateItem,
   demoCreatePr,
+  demoCreateStockOpname,
+  demoCreateStockOut,
   demoCreateVendor,
   demoDecidePr,
   demoIssuePo,
@@ -49,6 +54,7 @@ import {
   demoVoidGrn,
   demoVoidPo,
   demoVoidPr,
+  demoVoidStockMovement,
   demoVoidVendorPayment,
   getDemoProcurement,
   subscribeDemo,
@@ -70,10 +76,13 @@ function isMissingSchemaError(
 
 function mapProcurementError(
   err: { code?: string; message?: string } | null,
-  migrationHint: '04' | '05' | '06' = '04',
+  migrationHint: '04' | '05' | '06' | '07' = '04',
 ): string {
   if (!err) return 'Terjadi kesalahan.'
   if (isMissingSchemaError(err)) {
+    if (migrationHint === '07') {
+      return 'Fitur stok keluar, stok opname, dan stok minimum belum tersedia. Jalankan Migrasi 07 di SQL Editor Supabase terlebih dahulu.'
+    }
     if (migrationHint === '06') {
       return 'Fitur pagu pengadaan belum tersedia. Jalankan Migrasi 06 di SQL Editor Supabase terlebih dahulu.'
     }
@@ -100,8 +109,10 @@ export function useProcurement(
   const [vendorInvoices, setVendorInvoices] = useState<VendorInvoice[]>([])
   const [vendorPayments, setVendorPayments] = useState<VendorPayment[]>([])
   const [budgets, setBudgets] = useState<ProcurementBudget[]>([])
+  const [stockMovements, setStockMovements] = useState<StockMovement[]>([])
   const [execSchemaMissing, setExecSchemaMissing] = useState(false)
   const [budgetSchemaMissing, setBudgetSchemaMissing] = useState(false)
+  const [stockSchemaMissing, setStockSchemaMissing] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const loadedWsRef = useRef<string | null>(null)
@@ -119,8 +130,10 @@ export function useProcurement(
       setVendorInvoices([])
       setVendorPayments([])
       setBudgets([])
+      setStockMovements([])
       setExecSchemaMissing(false)
       setBudgetSchemaMissing(false)
+      setStockSchemaMissing(false)
       setError(null)
       setLoading(false)
       return
@@ -138,8 +151,10 @@ export function useProcurement(
       setVendorInvoices(d.vendorInvoices)
       setVendorPayments(d.vendorPayments)
       setBudgets(d.budgets)
+      setStockMovements(d.stockMovements)
       setExecSchemaMissing(false)
       setBudgetSchemaMissing(false)
+      setStockSchemaMissing(false)
       setError(null)
       loadedWsRef.current = workspaceId
       setLoading(false)
@@ -165,6 +180,7 @@ export function useProcurement(
       vinvRes,
       vpayRes,
       budRes,
+      movRes,
     ] = await Promise.all([
       supabase
         .from('finance_vendors')
@@ -226,6 +242,12 @@ export function useProcurement(
         .select('*')
         .eq('workspace_id', workspaceId)
         .order('category_name', { ascending: true }),
+      supabase
+        .from('finance_stock_movements')
+        .select('*')
+        .eq('workspace_id', workspaceId)
+        .order('date', { ascending: false })
+        .order('created_at', { ascending: false }),
     ])
 
     const firstCoreErr =
@@ -300,12 +322,35 @@ export function useProcurement(
       )
     }
 
+    if (movRes.error) {
+      if (isMissingSchemaError(movRes.error)) {
+        setStockSchemaMissing(true)
+        setStockMovements([])
+      } else {
+        setError(mapProcurementError(movRes.error, '07'))
+        setLoading(false)
+        return
+      }
+    } else {
+      setStockSchemaMissing(false)
+      setStockMovements(
+        ((movRes.data ?? []) as StockMovement[]).map((m) => ({
+          ...m,
+          qty: Number(m.qty),
+          delta: Number(m.delta),
+          stock_before: Number(m.stock_before),
+          stock_after: Number(m.stock_after),
+        })),
+      )
+    }
+
     setVendors((vRes.data ?? []) as Vendor[])
     setItems(
       ((iRes.data ?? []) as ProcItem[]).map((it) => ({
         ...it,
         ref_price: Number(it.ref_price),
         stock: Number(it.stock),
+        min_stock: Number(it.min_stock ?? 0),
       })),
     )
     setVendorPrices(
@@ -380,6 +425,7 @@ export function useProcurement(
         setVendorInvoices(d.vendorInvoices)
         setVendorPayments(d.vendorPayments)
         setBudgets(d.budgets)
+        setStockMovements(d.stockMovements)
       })
     }
   }, [load, demo, workspaceId, enabled])
@@ -504,7 +550,11 @@ export function useProcurement(
         return e instanceof Error ? e.message : 'Gagal menambah barang'
       }
     }
-    const { error: err } = await supabase.rpc('finance_create_item', {
+    const minStock = Math.round((Number(input.min_stock ?? 0) || 0) * 100) / 100
+    if (minStock > 0 && stockSchemaMissing) {
+      return mapProcurementError({ code: '42P01' }, '07')
+    }
+    const { data, error: err } = await supabase.rpc('finance_create_item', {
       p_workspace_id: workspaceId,
       p_name: input.name.trim(),
       p_category_name: input.category_name.trim(),
@@ -514,6 +564,20 @@ export function useProcurement(
       p_stock: input.stock,
     })
     if (err) return mapProcurementError(err)
+    const newItemId = (data as string | null) ?? null
+    if (minStock > 0 && newItemId) {
+      const { error: minErr } = await supabase.rpc(
+        'finance_set_item_min_stock',
+        {
+          p_item_id: newItemId,
+          p_min_stock: minStock,
+        },
+      )
+      if (minErr) {
+        await load()
+        return mapProcurementError(minErr, '07')
+      }
+    }
     await load()
     return null
   }
@@ -531,6 +595,16 @@ export function useProcurement(
         return e instanceof Error ? e.message : 'Gagal memperbarui barang'
       }
     }
+    const existingItem = items.find((it) => it.id === id)
+    const wantsMinUpdate = input.min_stock !== undefined
+    const nextMinStock = wantsMinUpdate
+      ? Math.round((Number(input.min_stock) || 0) * 100) / 100
+      : 0
+    const minChanged =
+      wantsMinUpdate && nextMinStock !== Number(existingItem?.min_stock ?? 0)
+    if (minChanged && stockSchemaMissing) {
+      return mapProcurementError({ code: '42P01' }, '07')
+    }
     const { error: err } = await supabase
       .from('finance_items')
       .update({
@@ -544,6 +618,19 @@ export function useProcurement(
       .eq('id', id)
       .eq('workspace_id', workspaceId)
     if (err) return mapProcurementError(err)
+    if (minChanged) {
+      const { error: minErr } = await supabase.rpc(
+        'finance_set_item_min_stock',
+        {
+          p_item_id: id,
+          p_min_stock: nextMinStock,
+        },
+      )
+      if (minErr) {
+        await load()
+        return mapProcurementError(minErr, '07')
+      }
+    }
     await load()
     return null
   }
@@ -941,11 +1028,83 @@ export function useProcurement(
     return null
   }
 
+  async function createStockOut(input: StockOutInput): Promise<string | null> {
+    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (demo) {
+      try {
+        demoCreateStockOut(workspaceId, input)
+        return null
+      } catch (e) {
+        return e instanceof Error ? e.message : 'Gagal mencatat barang keluar'
+      }
+    }
+    const { error: err } = await supabase.rpc('finance_create_stock_out', {
+      p_workspace_id: workspaceId,
+      p_item_id: input.item_id,
+      p_date: input.date,
+      p_qty: input.qty,
+      p_reason_code: input.reason_code,
+      p_note: input.note?.trim() || null,
+    })
+    if (err) return mapProcurementError(err, '07')
+    await load()
+    return null
+  }
+
+  async function createStockOpname(
+    input: StockOpnameInput,
+  ): Promise<string | null> {
+    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (demo) {
+      try {
+        demoCreateStockOpname(workspaceId, input)
+        return null
+      } catch (e) {
+        return e instanceof Error ? e.message : 'Gagal mencatat stok opname'
+      }
+    }
+    const { error: err } = await supabase.rpc('finance_create_stock_opname', {
+      p_workspace_id: workspaceId,
+      p_item_id: input.item_id,
+      p_date: input.date,
+      p_physical_stock: input.physical_stock,
+      p_note: input.note?.trim() || null,
+    })
+    if (err) return mapProcurementError(err, '07')
+    await load()
+    return null
+  }
+
+  async function voidStockMovement(
+    movementId: string,
+    reason: string,
+  ): Promise<string | null> {
+    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (demo) {
+      try {
+        demoVoidStockMovement(movementId, reason)
+        return null
+      } catch (e) {
+        return e instanceof Error
+          ? e.message
+          : 'Gagal membatalkan mutasi stok'
+      }
+    }
+    const { error: err } = await supabase.rpc('finance_void_stock_movement', {
+      p_movement_id: movementId,
+      p_reason: reason.trim(),
+    })
+    if (err) return mapProcurementError(err, '07')
+    await load()
+    return null
+  }
+
   return {
     vendors,
     items,
     vendorPrices,
     stockLedger,
+    stockMovements,
     prs,
     quotes,
     pos,
@@ -955,6 +1114,7 @@ export function useProcurement(
     budgets,
     execSchemaMissing,
     budgetSchemaMissing,
+    stockSchemaMissing,
     loading,
     error,
     reload: load,
@@ -967,6 +1127,9 @@ export function useProcurement(
     updateItem,
     archiveItem,
     restoreItem,
+    createStockOut,
+    createStockOpname,
+    voidStockMovement,
     createPr,
     saveQuotes,
     decidePr,

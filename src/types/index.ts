@@ -220,6 +220,7 @@ export interface ProcItem {
   unit: string
   ref_price: number
   stock: number
+  min_stock: number
   archived_at: string | null
   created_at: string
   updated_at: string
@@ -232,6 +233,46 @@ export interface ProcItemInput {
   unit: string
   ref_price: number
   stock: number
+  min_stock?: number
+}
+
+export type StockMovementType = 'out' | 'opname'
+
+export type StockOutReason = 'usage' | 'sale' | 'damaged'
+
+export interface StockMovement {
+  id: string
+  workspace_id: string
+  user_id: string
+  number: string
+  item_id: string
+  movement_type: StockMovementType
+  reason_code: StockOutReason | null
+  date: string
+  qty: number
+  delta: number
+  stock_before: number
+  stock_after: number
+  note: string | null
+  voided_at: string | null
+  void_reason: string | null
+  created_at: string
+  updated_at: string
+}
+
+export interface StockOutInput {
+  item_id: string
+  date: string
+  qty: number
+  reason_code: StockOutReason
+  note?: string | null
+}
+
+export interface StockOpnameInput {
+  item_id: string
+  date: string
+  physical_stock: number
+  note?: string | null
 }
 
 export interface StockLedgerEntry {

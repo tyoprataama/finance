@@ -1,4 +1,5 @@
 import { useMemo, useState, type FormEvent } from 'react'
+import { useNavigate } from 'react-router-dom'
 import { AlertTriangle, Loader2, SlidersHorizontal } from 'lucide-react'
 import { toast } from 'sonner'
 import { useFinanceData } from '@/context/FinanceDataContext'
@@ -12,10 +13,11 @@ import {
   parseNominalInput,
   todayISO,
 } from '@/utils/format'
-import { calcProcurementMetrics } from '@/utils/procurement'
+import { calcProcurementMetrics, getLowStockItems } from '@/utils/procurement'
 import { ProcurementSummarySkeleton } from '@/components/PageSkeletons'
 import { ErrorState } from '@/components/ErrorState'
 import { FadeIn, FadeItem, FadeStagger } from '@/components/FadeUp'
+import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Input } from '@/components/ui/input'
@@ -30,6 +32,7 @@ import {
 } from '@/components/ui/dialog'
 
 export default function ProcurementSummaryPage() {
+  const navigate = useNavigate()
   const { activeWorkspace, isBusiness } = useFinanceData()
   const {
     vendors,
@@ -93,6 +96,12 @@ export default function ProcurementSummaryPage() {
   const categorySuggestions = useMemo(
     () => metrics.budgetRows.map((b) => b.category),
     [metrics.budgetRows],
+  )
+
+  const lowStockItems = useMemo(() => getLowStockItems(items), [items])
+  const hasMonitoredItems = useMemo(
+    () => items.some((it) => !it.archived_at && Number(it.min_stock ?? 0) > 0),
+    [items],
   )
 
   function openBudgetModal(prefillCategory?: string) {
@@ -378,6 +387,68 @@ export default function ProcurementSummaryPage() {
           </Card>
         </FadeIn>
       </div>
+
+      {/* Daftar Perlu Pesan Ulang (Stok Minimum) */}
+      <FadeIn>
+        <Card className="overflow-hidden">
+          <CardHeader className="flex-row items-center justify-between gap-2 space-y-0 border-b border-border py-3.5">
+            <CardTitle className="text-base font-semibold">
+              Perlu pesan ulang
+            </CardTitle>
+            {lowStockItems.length > 0 && (
+              <Badge className="border-transparent bg-warning-muted text-warning">
+                {lowStockItems.length} barang
+              </Badge>
+            )}
+          </CardHeader>
+          <CardContent className="p-0">
+            {lowStockItems.length === 0 ? (
+              <p className="px-4 py-8 text-center text-sm text-muted-foreground">
+                {hasMonitoredItems
+                  ? 'Semua barang yang dipantau berada di atas stok minimum.'
+                  : 'Belum ada barang dengan stok minimum yang dipantau.'}
+              </p>
+            ) : (
+              <div className="divide-y divide-border">
+                {lowStockItems.map((it) => (
+                  <div
+                    key={it.id}
+                    className="flex flex-col gap-2.5 p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                  >
+                    <div className="min-w-0 space-y-1">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <span className="font-semibold text-foreground">
+                          {it.name}
+                        </span>
+                        <Badge className="border-transparent bg-warning-muted text-warning">
+                          Perlu pesan ulang
+                        </Badge>
+                      </div>
+                      <p className="text-xs text-muted-foreground tabular-nums">
+                        {it.category_name} · Stok:{' '}
+                        <strong className="text-foreground">
+                          {it.stock} {it.unit}
+                        </strong>{' '}
+                        · Min: {it.min_stock} {it.unit}
+                      </p>
+                    </div>
+                    <Button
+                      type="button"
+                      size="sm"
+                      className="shrink-0 self-start sm:self-center"
+                      onClick={() =>
+                        navigate(`/pengadaan?buat_pr=${encodeURIComponent(it.id)}`)
+                      }
+                    >
+                      Buat permintaan
+                    </Button>
+                  </div>
+                ))}
+              </div>
+            )}
+          </CardContent>
+        </Card>
+      </FadeIn>
 
       {/* Dialog Atur Pagu Anggaran */}
       <Dialog open={budgetOpen} onOpenChange={setBudgetOpen}>

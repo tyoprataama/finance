@@ -9,6 +9,9 @@ import type {
   Quote,
   QuoteDraftRow,
   QuoteInput,
+  StockMovement,
+  StockOutInput,
+  StockOutReason,
   Vendor,
   VendorInvoice,
   VendorPayment,
@@ -1001,7 +1004,7 @@ export function countTabNeedsAction(
 
 export function nextDemoProcNumber(
   existingNumbers: string[],
-  prefix: 'PR' | 'PO' | 'GRN' | 'PAY',
+  prefix: 'PR' | 'PO' | 'GRN' | 'PAY' | 'OUT' | 'OPN',
   dateISO: string,
 ): string {
   const yyyy = (dateISO || new Date().toISOString().slice(0, 10)).slice(0, 4)
@@ -1360,4 +1363,124 @@ export function calcProcurementMetrics(input: {
     vendorSpend,
     budgetRows,
   }
+}
+
+// ---------- Migrasi 07: Barang Keluar, Stok Opname, Stok Minimum ----------
+
+export const STOCK_OUT_REASONS: ReadonlyArray<{
+  value: StockOutReason
+  label: string
+}> = [
+  { value: 'usage', label: 'Pemakaian' },
+  { value: 'sale', label: 'Penjualan' },
+  { value: 'damaged', label: 'Rusak' },
+]
+
+export function formatStockOutReason(code: StockOutReason): string {
+  return STOCK_OUT_REASONS.find((r) => r.value === code)?.label ?? code
+}
+
+export function isItemLowStock(
+  item: Pick<ProcItem, 'stock' | 'min_stock' | 'archived_at'>,
+): boolean {
+  const min = Number(item.min_stock ?? 0)
+  return !item.archived_at && Number.isFinite(min) && min > 0 && Number(item.stock) <= min
+}
+
+export function getLowStockItems(items: ProcItem[]): ProcItem[] {
+  return items
+    .filter(isItemLowStock)
+    .sort((a, b) => {
+      const ratioA = Number(a.stock) / Math.max(0.01, Number(a.min_stock))
+      const ratioB = Number(b.stock) / Math.max(0.01, Number(b.min_stock))
+      if (ratioA !== ratioB) return ratioA - ratioB
+      const deficitA = Number(a.min_stock) - Number(a.stock)
+      const deficitB = Number(b.min_stock) - Number(b.stock)
+      if (deficitB !== deficitA) return deficitB - deficitA
+      return a.name.localeCompare(b.name, 'id')
+    })
+}
+
+export function getSuggestedReorderQty(
+  item: Pick<ProcItem, 'stock' | 'min_stock'>,
+): number {
+  const stock = Number(item.stock) || 0
+  const min = Number(item.min_stock) || 0
+  if (min <= 0) return 1
+  return Math.max(1, Math.ceil(min * 2 - stock))
+}
+
+export function validateStockOutInput(
+  item: Pick<ProcItem, 'stock' | 'unit' | 'archived_at'> | null,
+  input: Pick<StockOutInput, 'date' | 'qty' | 'reason_code'>,
+): { valid: boolean; error: string | null; stockAfter: number } {
+  if (!item) {
+    return { valid: false, error: 'Pilih barang terlebih dahulu.', stockAfter: 0 }
+  }
+  if (item.archived_at) {
+    return { valid: false, error: 'Barang sudah diarsipkan.', stockAfter: Number(item.stock) }
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test((input.date || '').trim())) {
+    return { valid: false, error: 'Tanggal barang keluar wajib diisi.', stockAfter: Number(item.stock) }
+  }
+  if (!STOCK_OUT_REASONS.some((r) => r.value === input.reason_code)) {
+    return { valid: false, error: 'Alasan barang keluar tidak valid.', stockAfter: Number(item.stock) }
+  }
+  const qty = roundQty2(Number(input.qty) || 0)
+  if (!Number.isFinite(qty) || qty <= 0) {
+    return { valid: false, error: 'Jumlah keluar harus lebih dari 0.', stockAfter: Number(item.stock) }
+  }
+  const stockAfter = roundQty2(Number(item.stock) - qty)
+  if (stockAfter < 0) {
+    return {
+      valid: false,
+      error: `Stok tidak mencukupi (tersedia ${item.stock} ${item.unit}, diminta ${qty} ${item.unit}).`,
+      stockAfter,
+    }
+  }
+  return { valid: true, error: null, stockAfter }
+}
+
+export function validateStockOpnameInput(
+  item: Pick<ProcItem, 'stock' | 'unit' | 'archived_at'> | null,
+  input: { date: string; physical_stock: number | null },
+): { valid: boolean; error: string | null; delta: number } {
+  if (!item) {
+    return { valid: false, error: 'Pilih barang terlebih dahulu.', delta: 0 }
+  }
+  if (item.archived_at) {
+    return { valid: false, error: 'Barang sudah diarsipkan.', delta: 0 }
+  }
+  if (!/^\d{4}-\d{2}-\d{2}$/.test((input.date || '').trim())) {
+    return { valid: false, error: 'Tanggal stok opname wajib diisi.', delta: 0 }
+  }
+  if (
+    input.physical_stock === null ||
+    !Number.isFinite(Number(input.physical_stock)) ||
+    Number(input.physical_stock) < 0
+  ) {
+    return { valid: false, error: 'Stok fisik tidak boleh negatif.', delta: 0 }
+  }
+  const phys = roundQty2(Number(input.physical_stock))
+  const delta = roundQty2(phys - Number(item.stock))
+  return { valid: true, error: null, delta }
+}
+
+export function canVoidStockMovement(
+  mov: Pick<StockMovement, 'delta' | 'voided_at'>,
+  currentStock: number,
+  unit: string,
+): { allowed: boolean; error: string | null; stockAfter: number } {
+  if (mov.voided_at) {
+    return { allowed: false, error: 'Mutasi stok sudah dibatalkan.', stockAfter: currentStock }
+  }
+  const stockAfter = roundQty2(Number(currentStock) - Number(mov.delta))
+  if (stockAfter < 0) {
+    return {
+      allowed: false,
+      error: `Tidak dapat membatalkan karena stok akan menjadi minus (${stockAfter} ${unit}).`,
+      stockAfter,
+    }
+  }
+  return { allowed: true, error: null, stockAfter }
 }

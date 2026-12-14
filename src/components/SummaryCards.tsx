@@ -31,7 +31,7 @@ export default function SummaryCards({
           <div className="min-w-0">
             <p className="text-xs text-muted-foreground">{mobileHeaderLabel}</p>
             <p
-              className={`mt-0.5 text-[22px] font-bold leading-tight tabular-nums ${
+              className={`mt-0.5 break-words text-[22px] font-bold leading-tight tabular-nums ${
                 balance >= 0 ? 'text-income-foreground' : 'text-expense-foreground'
               }`}
             >
@@ -50,23 +50,25 @@ export default function SummaryCards({
             {balance >= 0 ? 'Surplus' : 'Defisit'}
           </Badge>
         </div>
-        <div className="mt-3 grid grid-cols-3 gap-2">
+        <div className="mt-3 grid grid-cols-2 gap-x-3 gap-y-2.5">
           <div className="min-w-0">
             <p className="text-xs text-muted-foreground">Masuk</p>
-            <p className="truncate text-xs font-semibold tabular-nums text-income-foreground">
+            <p className="break-words text-xs font-semibold leading-snug tabular-nums text-income-foreground">
               {fmtIn(income)}
             </p>
           </div>
           <div className="min-w-0">
             <p className="text-xs text-muted-foreground">Keluar</p>
-            <p className="truncate text-xs font-semibold tabular-nums text-expense-foreground">
+            <p className="break-words text-xs font-semibold leading-snug tabular-nums text-expense-foreground">
               {fmtOut(expense)}
             </p>
           </div>
-          <div className="min-w-0">
-            <p className="text-xs text-muted-foreground">{balanceLabel}</p>
+          <div className="col-span-2 flex min-w-0 items-baseline justify-between gap-2 border-t border-border/60 pt-2">
+            <p className="shrink-0 text-xs text-muted-foreground">
+              {balanceLabel}
+            </p>
             <p
-              className={`truncate text-xs font-semibold tabular-nums ${
+              className={`break-words text-right text-xs font-semibold leading-snug tabular-nums ${
                 balance >= 0 ? 'text-income-foreground' : 'text-expense-foreground'
               }`}
             >

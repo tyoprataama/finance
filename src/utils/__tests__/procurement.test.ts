@@ -1,6 +1,7 @@
 import { beforeEach, describe, expect, it } from 'vitest'
 import {
   DEFAULT_PO_NUMBER_FORMAT,
+  ROMAN_MONTHS,
   buildQuoteComparisonRows,
   buildStageRows,
   calcLineAmount,
@@ -12,16 +13,22 @@ import {
   canClosePoShort,
   canRecordVendorInvoice,
   canVoidGrn,
+  canVoidStockMovement,
   countTabNeedsAction,
   evaluateVendorInvoiceMatch,
   formatPoNumber,
+  getLowStockItems,
   getProcurementCase,
+  getSuggestedReorderQty,
+  isItemLowStock,
   needsAction,
   nextPoNumber,
   parseNonNegativeQtyInput,
   validateGrnInput,
   validatePoNumberFormat,
   validateQuoteSelection,
+  validateStockOpnameInput,
+  validateStockOutInput,
 } from '../procurement'
 import {
   DEMO_BUSINESS_WS_ID,
@@ -30,6 +37,8 @@ import {
   demoCreateGrn,
   demoCreateItem,
   demoCreatePr,
+  demoCreateStockOpname,
+  demoCreateStockOut,
   demoCreateVendor,
   demoDecidePr,
   demoIssuePo,
@@ -37,19 +46,28 @@ import {
   demoResolveVendorInvoice,
   demoSaveQuotes,
   demoSaveVendorInvoice,
+  demoSetItemMinStock,
+  demoUpdateItem,
   demoUpdateWorkspace,
   demoUpsertProcurementBudget,
   demoUpsertVendorPrice,
   demoVoidGrn,
   demoVoidPo,
   demoVoidPr,
+  demoVoidStockMovement,
   demoVoidTransaction,
   demoVoidVendorPayment,
+  getDemoCategories,
+  getDemoOpenings,
   getDemoProcurement,
+  getDemoReceipts,
   getDemoTransactions,
+  getDemoWorkspaces,
   resetDemoStore,
 } from '@/lib/demo'
 import { summarizeRangeBalance } from '../balance'
+import { todayISO } from '../format'
+import { calculateReceiptTotals } from '../receipt'
 
 describe('aturan pengadaan murni 6.2-6.4 & pembulatan rupiah', () => {
   beforeEach(() => {
@@ -100,7 +118,7 @@ describe('aturan pengadaan murni 6.2-6.4 & pembulatan rupiah', () => {
 
   it('mewajibkan alasan jika memilih vendor non-termurah & mengunci penawaran setelah PO terbit (Aturan 6.3)', () => {
     const proc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
-    const pr = proc.prs.find((p) => p.id === 'PR-2026-016')!
+    const pr = proc.prs.find((p) => p.id === 'PR-DEMO-01')!
     const rows = buildQuoteComparisonRows(
       pr,
       proc.vendors,
@@ -137,59 +155,83 @@ describe('aturan pengadaan murni 6.2-6.4 & pembulatan rupiah', () => {
 
   it('tahap pengadaan 6.2 menempatkan dokumen hanya perlu tindakan di satu tab dan menghitung angka tab dengan tepat', () => {
     const initial = getDemoProcurement(DEMO_BUSINESS_WS_ID)
-    const stages0 = buildStageRows(initial.prs, initial.quotes, initial.pos)
-    // Pada seed: PR-2026-016 belum ada penawaran -> Perlu tindakan di Tab 1; Tab 2 & 3 = 0
+    const stages0 = buildStageRows(
+      initial.prs,
+      initial.quotes,
+      initial.pos,
+      initial.items,
+      initial.grns,
+      initial.vendorInvoices,
+      initial.vendorPayments,
+    )
+    // Seed lengkap: [Tab1:1 (PR-DEMO-01), Tab2:2 (Menunggu+Ditolak), Tab3:1 (Perlu PO), Tab4:2, Tab5:2, Tab6:1]
     expect(countTabNeedsAction(stages0, 1)).toBe(1)
-    expect(countTabNeedsAction(stages0, 2)).toBe(0)
-    expect(countTabNeedsAction(stages0, 3)).toBe(0)
+    expect(countTabNeedsAction(stages0, 2)).toBe(2)
+    expect(countTabNeedsAction(stages0, 3)).toBe(1)
     // PO yang sudah terbit punya aksi 'Cetak PO' -> tidak dihitung perlu tindakan
-    expect(stages0[3].every((r) => !needsAction(r))).toBe(true)
+    expect(
+      stages0[3]
+        .filter((r) => r.poId)
+        .every((r) => !needsAction(r)),
+    ).toBe(true)
 
-    // Simpan penawaran untuk PR-2026-016 -> Tab 1 turun jadi 0, Tab 2 naik (status Menunggu persetujuan)
-    const pr16 = initial.prs.find((p) => p.id === 'PR-2026-016')!
+    // Simpan penawaran untuk PR-DEMO-01 -> Tab 1 turun jadi 0, Tab 2 naik jadi 3 (Menunggu persetujuan)
+    const pr1 = initial.prs.find((p) => p.id === 'PR-DEMO-01')!
     const draft = buildQuoteComparisonRows(
-      pr16,
+      pr1,
       initial.vendors,
       initial.vendorPrices,
       initial.quotes,
     )
-    const check = validateQuoteSelection(pr16.qty, draft, '', false)
-    demoSaveQuotes(pr16.id, check.payload, null)
+    const check = validateQuoteSelection(pr1.qty, draft, '', false)
+    demoSaveQuotes(pr1.id, check.payload, null)
 
     const afterQuote = getDemoProcurement(DEMO_BUSINESS_WS_ID)
     const stages1 = buildStageRows(
       afterQuote.prs,
       afterQuote.quotes,
       afterQuote.pos,
+      afterQuote.items,
+      afterQuote.grns,
+      afterQuote.vendorInvoices,
+      afterQuote.vendorPayments,
     )
     expect(countTabNeedsAction(stages1, 1)).toBe(0)
-    expect(countTabNeedsAction(stages1, 2)).toBe(1)
-    expect(countTabNeedsAction(stages1, 3)).toBe(0)
+    expect(countTabNeedsAction(stages1, 2)).toBe(3)
+    expect(countTabNeedsAction(stages1, 3)).toBe(1)
 
-    // Setujui PR-2026-016 -> Tab 2 jadi Selesai (0), pindah perlu tindakan ke Tab 3 (Terbitkan PO)
-    demoDecidePr(pr16.id, 'approved')
+    // Setujui PR-DEMO-01 -> Tab 2 turun jadi 2, Tab 3 naik jadi 2 (Terbitkan PO)
+    demoDecidePr(pr1.id, 'approved')
     const afterApprove = getDemoProcurement(DEMO_BUSINESS_WS_ID)
     const stages2 = buildStageRows(
       afterApprove.prs,
       afterApprove.quotes,
       afterApprove.pos,
+      afterApprove.items,
+      afterApprove.grns,
+      afterApprove.vendorInvoices,
+      afterApprove.vendorPayments,
     )
-    expect(countTabNeedsAction(stages2, 2)).toBe(0)
-    expect(countTabNeedsAction(stages2, 3)).toBe(1)
+    expect(countTabNeedsAction(stages2, 2)).toBe(2)
+    expect(countTabNeedsAction(stages2, 3)).toBe(2)
   })
 
   it('idempoten saat terbitkan PO 2x, menyimpan riwayat harga vendor, dan tidak mengubah saldo "Semua" buku lama', () => {
+    const today = todayISO()
+    const yyyy = today.slice(0, 4)
+    const rangeStart = `${Number(yyyy) - 1}-01-01`
+    const rangeEnd = `${yyyy}-12-31`
     const personalBefore = summarizeRangeBalance(
       getDemoTransactions(DEMO_PERSONAL_WS_ID),
       {},
-      '2026-01-01',
-      '2026-12-31',
+      rangeStart,
+      rangeEnd,
     ).closing
     const bizBefore = summarizeRangeBalance(
       getDemoTransactions(DEMO_BUSINESS_WS_ID),
       {},
-      '2026-01-01',
-      '2026-12-31',
+      rangeStart,
+      rangeEnd,
     ).closing
 
     const vId = demoCreateVendor(DEMO_BUSINESS_WS_ID, {
@@ -296,16 +338,16 @@ describe('aturan pengadaan murni 6.2-6.4 & pembulatan rupiah', () => {
       summarizeRangeBalance(
         getDemoTransactions(DEMO_PERSONAL_WS_ID),
         {},
-        '2026-01-01',
-        '2026-12-31',
+        rangeStart,
+        rangeEnd,
       ).closing,
     ).toBe(personalBefore)
     expect(
       summarizeRangeBalance(
         getDemoTransactions(DEMO_BUSINESS_WS_ID),
         {},
-        '2026-01-01',
-        '2026-12-31',
+        rangeStart,
+        rangeEnd,
       ).closing,
     ).toBe(bizBefore)
   })
@@ -319,12 +361,12 @@ describe('aturan pengadaan murni 6.2-6.4 & pembulatan rupiah', () => {
         date: '2026-12-13',
         need_date: '2026-12-01',
         requester: 'Agus',
-        approver: 'Budi Santoso (Pemilik)',
+        approver: 'Budi Santoso (Direktur)',
       }),
     ).toThrow(/Tanggal butuh tidak boleh sebelum tanggal permintaan/i)
 
     const initial = getDemoProcurement(DEMO_BUSINESS_WS_ID)
-    const prId = 'PR-2026-016'
+    const prId = 'PR-DEMO-01'
     const pr = initial.prs.find((p) => p.id === prId)!
     const draft = buildQuoteComparisonRows(
       pr,
@@ -433,8 +475,11 @@ describe('aturan pengadaan murni 6.2-6.4 & pembulatan rupiah', () => {
     ).toBe('001/PO/TMS/I/2027')
 
     // Integrasi demo: ubah format buku Bisnis -> PO lama tidak berubah, PO baru mengikuti format baru
+    const today = todayISO()
+    const yyyy = today.slice(0, 4)
+    const monthRoman = ROMAN_MONTHS[Number(today.slice(5, 7)) - 1]
     const oldPoCount = getDemoProcurement(DEMO_BUSINESS_WS_ID).pos.filter((p) =>
-      p.date.startsWith('2026-'),
+      p.date.startsWith(`${yyyy}-`),
     ).length
     const oldPoNumber = getDemoProcurement(DEMO_BUSINESS_WS_ID).pos[0].number
 
@@ -448,7 +493,7 @@ describe('aturan pengadaan murni 6.2-6.4 & pembulatan rupiah', () => {
       po_number_format: '{NOMOR}/PO/TMS/{ROMAWI}/{TAHUN}',
     })
     const initial = getDemoProcurement(DEMO_BUSINESS_WS_ID)
-    const prId = 'PR-2026-016'
+    const prId = 'PR-DEMO-01'
     const pr = initial.prs.find((p) => p.id === prId)!
     const draft = buildQuoteComparisonRows(
       pr,
@@ -460,13 +505,13 @@ describe('aturan pengadaan murni 6.2-6.4 & pembulatan rupiah', () => {
     demoSaveQuotes(prId, check.payload, null)
     demoDecidePr(prId, 'approved')
     const newPoId = demoIssuePo(prId, {
-      date: '2026-12-13',
-      eta_date: '2026-12-16',
+      date: today,
+      eta_date: today,
     })
     const after = getDemoProcurement(DEMO_BUSINESS_WS_ID)
     const expectedSeq = String(oldPoCount + 1).padStart(3, '0')
     expect(after.pos.find((p) => p.id === newPoId)?.number).toBe(
-      `${expectedSeq}/PO/TMS/XII/2026`,
+      `${expectedSeq}/PO/TMS/${monthRoman}/${yyyy}`,
     )
     expect(after.pos.some((p) => p.number === oldPoNumber)).toBe(true)
   })
@@ -477,11 +522,11 @@ describe('aturan pengadaan Fase 4 (6.2, 6.5–6.8, 6.10–6.11)', () => {
     resetDemoStore()
   })
 
-  it('seed demo memiliki angka 6 tab akurat [1, 0, 0, 0, 1, 1], PO-2026-014 sudah tutup sisa, dan batal btx-2 membuka bayar PO-2026-014', () => {
+  it('seed demo memiliki angka 6 tab akurat [1, 2, 1, 2, 2, 1], PO-DEMO-07 sudah tutup sisa, dan batal btx-pay-1 membuka bayar PO-DEMO-07', () => {
     const proc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
-    const po14 = proc.pos.find((p) => p.id === 'PO-2026-014')!
-    expect(po14.closed_short).toBe(true)
-    expect(po14.close_reason).toBeTruthy()
+    const po07 = proc.pos.find((p) => p.id === 'PO-DEMO-07')!
+    expect(po07.closed_short).toBe(true)
+    expect(po07.close_reason).toBeTruthy()
 
     const stages = buildStageRows(
       proc.prs,
@@ -492,20 +537,20 @@ describe('aturan pengadaan Fase 4 (6.2, 6.5–6.8, 6.10–6.11)', () => {
       proc.vendorInvoices,
       proc.vendorPayments,
     )
-    expect(countTabNeedsAction(stages, 1)).toBe(1) // PR-2026-016
-    expect(countTabNeedsAction(stages, 2)).toBe(0)
-    expect(countTabNeedsAction(stages, 3)).toBe(0)
-    expect(countTabNeedsAction(stages, 4)).toBe(0) // PO-2026-014 sudah ditutup sisanya
-    expect(countTabNeedsAction(stages, 5)).toBe(1) // PO-2026-013 (Selisih tagihan)
-    expect(countTabNeedsAction(stages, 6)).toBe(1) // PO-2026-015 (Siap dibayar)
+    expect(countTabNeedsAction(stages, 1)).toBe(1) // PR-DEMO-01
+    expect(countTabNeedsAction(stages, 2)).toBe(2) // PR-DEMO-02 (Menunggu) + PR-DEMO-03 (Ditolak)
+    expect(countTabNeedsAction(stages, 3)).toBe(1) // PR-DEMO-04 (Terbitkan PO)
+    expect(countTabNeedsAction(stages, 4)).toBe(2) // PO-DEMO-02 + PO-DEMO-03
+    expect(countTabNeedsAction(stages, 5)).toBe(2) // PO-DEMO-04 + PO-DEMO-05
+    expect(countTabNeedsAction(stages, 6)).toBe(1) // PO-DEMO-06 (Siap dibayar)
 
-    const pay14 = proc.vendorPayments.find((p) => p.po_id === 'PO-2026-014')!
-    expect(pay14.transaction_id).toBe('btx-2')
-    demoVoidTransaction('btx-2', 'Uji batal transaksi pembayaran PO-2026-014')
+    const pay07 = proc.vendorPayments.find((p) => p.po_id === 'PO-DEMO-07')!
+    expect(pay07.transaction_id).toBe('btx-pay-1')
+    demoVoidTransaction('btx-pay-1', 'Uji batal transaksi pembayaran PO-DEMO-07')
 
     const afterVoid = getDemoProcurement(DEMO_BUSINESS_WS_ID)
     expect(
-      afterVoid.vendorPayments.find((p) => p.id === pay14.id)?.voided_at,
+      afterVoid.vendorPayments.find((p) => p.id === pay07.id)?.voided_at,
     ).toBeTruthy()
     const stagesAfter = buildStageRows(
       afterVoid.prs,
@@ -519,7 +564,7 @@ describe('aturan pengadaan Fase 4 (6.2, 6.5–6.8, 6.10–6.11)', () => {
     expect(countTabNeedsAction(stagesAfter, 6)).toBe(2)
     expect(
       stagesAfter[6].some(
-        (r) => r.poId === 'PO-2026-014' && r.actionKind === 'pay',
+        (r) => r.poId === 'PO-DEMO-07' && r.actionKind === 'pay',
       ),
     ).toBe(true)
   })
@@ -713,35 +758,35 @@ describe('aturan pengadaan Fase 4 (6.2, 6.5–6.8, 6.10–6.11)', () => {
       canRecordVendorInvoice(po, proc.grns, inv, null).allowed,
     ).toBe(true)
 
-    // Setujui selisih juga membuka kunci bayar (uji pada PO-2026-013 dari seed yang punya selisih +Rp40.000)
-    const seedInv13 = proc.vendorInvoices.find(
-      (v) => v.po_id === 'PO-2026-013',
+    // Setujui selisih juga membuka kunci bayar (uji pada PO-DEMO-05 dari seed yang punya selisih +Rp40.000)
+    const seedInv05 = proc.vendorInvoices.find(
+      (v) => v.po_id === 'PO-DEMO-05',
     )!
     demoResolveVendorInvoice(
-      seedInv13.id,
+      seedInv05.id,
       'approved_variance',
       'Kenaikan harga disetujui',
     )
-    const po13 = getDemoProcurement(DEMO_BUSINESS_WS_ID).pos.find(
-      (p) => p.id === 'PO-2026-013',
+    const po05 = getDemoProcurement(DEMO_BUSINESS_WS_ID).pos.find(
+      (p) => p.id === 'PO-DEMO-05',
     )!
-    const inv13After = getDemoProcurement(
+    const inv05After = getDemoProcurement(
       DEMO_BUSINESS_WS_ID,
-    ).vendorInvoices.find((v) => v.id === seedInv13.id)!
-    const eval13 = evaluateVendorInvoiceMatch(po13, 8, inv13After)
-    expect(eval13.matchOk).toBe(true)
-    expect(eval13.payableAmount).toBe(920000)
+    ).vendorInvoices.find((v) => v.id === seedInv05.id)!
+    const eval05 = evaluateVendorInvoiceMatch(po05, 8, inv05After)
+    expect(eval05.matchOk).toBe(true)
+    expect(eval05.payableAmount).toBe(920000)
   })
 
   it('Aturan 6.8 & 6.10: bayar membuat tepat 1 transaksi pengeluaran, klik 2x idempoten, batal transaksi atau bayar membuka bayar ulang', () => {
     const txBefore = getDemoTransactions(DEMO_BUSINESS_WS_ID).length
-    // PO-2026-015 siap dibayar (4 unit Sprayer x 520.000 = 2.080.000, kategori b-alat)
-    const pay1 = demoPayVendorInvoice('PO-2026-015', {
+    // PO-DEMO-06 siap dibayar (4 unit Sprayer x 520.000 = 2.080.000, kategori b-alat)
+    const pay1 = demoPayVendorInvoice('PO-DEMO-06', {
       date: '2026-12-13',
       payment_method: 'transfer',
       note: 'TRX-001',
     })
-    const pay2 = demoPayVendorInvoice('PO-2026-015', {
+    const pay2 = demoPayVendorInvoice('PO-DEMO-06', {
       date: '2026-12-13',
       payment_method: 'transfer',
       note: 'TRX-001',
@@ -775,12 +820,12 @@ describe('aturan pengadaan Fase 4 (6.2, 6.5–6.8, 6.10–6.11)', () => {
     )
     expect(
       stagesAfterVoidTx[6].some(
-        (r) => r.poId === 'PO-2026-015' && r.actionKind === 'pay',
+        (r) => r.poId === 'PO-DEMO-06' && r.actionKind === 'pay',
       ),
     ).toBe(true)
 
     // Bayar ulang -> lalu batalkan dari sisi pembayaran -> transaksi pasangan ikut batal
-    const pay3 = demoPayVendorInvoice('PO-2026-015', {
+    const pay3 = demoPayVendorInvoice('PO-DEMO-06', {
       date: '2026-12-14',
       payment_method: 'cash',
     })
@@ -795,7 +840,7 @@ describe('aturan pengadaan Fase 4 (6.2, 6.5–6.8, 6.10–6.11)', () => {
     expect(
       canClosePoShort(
         getDemoProcurement(DEMO_BUSINESS_WS_ID).pos.find(
-          (p) => p.id === 'PO-2026-015',
+          (p) => p.id === 'PO-DEMO-06',
         )!,
         getDemoProcurement(DEMO_BUSINESS_WS_ID).grns,
       ).allowed,
@@ -810,6 +855,7 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
 
   it('menghitung metrik ringkasan seed demo dan ketepatan kirim vendor', () => {
     const proc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    const budgetYear = Number(todayISO().slice(0, 4))
     const m = calcProcurementMetrics({
       vendors: proc.vendors,
       items: proc.items,
@@ -818,29 +864,43 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
       vendorInvoices: proc.vendorInvoices,
       vendorPayments: proc.vendorPayments,
       budgets: proc.budgets,
-      budgetYear: 2026,
+      budgetYear,
     })
 
     expect(m.totalPaid).toBe(2565000)
-    expect(m.totalSavings).toBe(210000)
-    expect(m.totalGrns).toBe(3)
-    expect(m.onTimeGrns).toBe(3)
+    expect(m.totalGrns).toBe(5)
+    expect(m.onTimeGrns).toBe(5)
     expect(m.onTimePct).toBe(100)
-    expect(m.openCommitment).toBe(2960000)
-    expect(m.totalBudget).toBe(10500000)
+    // Open commitment = 800.000 (PO-02) + 3.350.000 (PO-03) + 720.000 (PO-04) + 880.000 (PO-05) + 2.080.000 (PO-06)
+    expect(m.openCommitment).toBe(7830000)
+    expect(m.totalBudget).toBe(11500000)
 
     const v1OnTime = calcVendorOnTime('V-01', proc.pos, proc.grns)
-    expect(v1OnTime).toEqual({ totalGrns: 1, onTimeGrns: 1, pct: 100 })
+    expect(v1OnTime).toEqual({ totalGrns: 2, onTimeGrns: 2, pct: 100 })
     const v3OnTime = calcVendorOnTime('V-03', proc.pos, proc.grns)
     expect(v3OnTime).toEqual({ totalGrns: 0, onTimeGrns: 0, pct: null })
 
     const pupukBudget = m.budgetRows.find((b) => b.category === 'Pupuk & Bibit')!
     expect(pupukBudget.paid).toBe(2565000)
-    expect(pupukBudget.committed).toBe(0)
-    expect(pupukBudget.overBudget).toBe(false)
+    expect(pupukBudget.committed).toBe(4070000)
+    expect(pupukBudget.used).toBe(6635000)
+    expect(pupukBudget.overBudget).toBe(true)
   })
 
   it('angka hemat & komitmen memasukkan ongkir sekali per PO, serta pagu bisa diubah lewat demoUpsertProcurementBudget', () => {
+    const baseProc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    const budgetYear = Number(todayISO().slice(0, 4))
+    const base = calcProcurementMetrics({
+      vendors: baseProc.vendors,
+      items: baseProc.items,
+      pos: baseProc.pos,
+      grns: baseProc.grns,
+      vendorInvoices: baseProc.vendorInvoices,
+      vendorPayments: baseProc.vendorPayments,
+      budgets: baseProc.budgets,
+      budgetYear,
+    })
+
     const vId = demoCreateVendor(DEMO_BUSINESS_WS_ID, {
       name: 'Vendor Ongkir Uji',
       payment_term: 'Net 14',
@@ -853,11 +913,12 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
       ref_price: 100000,
       stock: 0,
     })
+    const today = todayISO()
     const prId = demoCreatePr(DEMO_BUSINESS_WS_ID, {
       item_id: itemId,
       qty: 5,
-      date: '2026-12-13',
-      need_date: '2026-12-20',
+      date: today,
+      need_date: today,
       requester: 'Staf Gudang',
       approver: 'Manajer',
     })
@@ -870,7 +931,7 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
           shipping: 75000,
           lead_days: 2,
           payment_term: 'Net 14',
-          source_date: '2026-12-13',
+          source_date: today,
           is_modified: true,
           is_chosen: true,
         },
@@ -880,11 +941,11 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
     demoDecidePr(prId, 'approved')
     // PO terbuka: 5 x 90.000 + ongkir 75.000 = 525.000 vs acuan 500.000 -> hemat = -25.000
     const poId = demoIssuePo(prId, {
-      date: '2026-12-13',
-      eta_date: '2026-12-15',
+      date: today,
+      eta_date: today,
     })
 
-    // Atur pagu kategori menjadi 2.900.000 (< paid 2.565.000 + committed 525.000 = 3.090.000 -> overBudget)
+    // Ubah pagu Alat Pertanian menjadi 2.500.000 (< komitmen terbuka 2.880.000 -> overBudget)
     expect(() =>
       demoUpsertProcurementBudget(DEMO_BUSINESS_WS_ID, {
         category_name: '   ',
@@ -898,13 +959,13 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
       }),
     ).toThrow(/tidak boleh negatif/i)
     demoUpsertProcurementBudget(DEMO_BUSINESS_WS_ID, {
-      category_name: 'Pupuk & Bibit',
-      budget_amount: 2900000,
+      category_name: 'Alat Pertanian',
+      budget_amount: 2500000,
     })
 
-    // Terima telat 1 hari (date 2026-12-16 > eta 2026-12-15) -> ketepatan kirim turun dari 100%
+    // Terima telat (date > eta) -> ketepatan kirim turun
     demoCreateGrn(poId, {
-      date: '2026-12-16',
+      date: '2099-12-31',
       qty_received: 5,
       qty_rejected: 0,
     })
@@ -918,26 +979,28 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
       vendorInvoices: proc.vendorInvoices,
       vendorPayments: proc.vendorPayments,
       budgets: proc.budgets,
-      budgetYear: 2026,
+      budgetYear,
     })
 
-    // Hemat = 210.000 (seed) - 25.000 (PO baru dgn ongkir) = 185.000
-    expect(m.totalSavings).toBe(185000)
-    // Open commitment = 2.960.000 (seed) + 525.000 (termasuk ongkir 75.000) = 3.485.000
-    expect(m.openCommitment).toBe(3485000)
-    // On time = 3 dari 4 GRN = 75%
-    expect(m.onTimeGrns).toBe(3)
-    expect(m.totalGrns).toBe(4)
-    expect(m.onTimePct).toBe(75)
+    // Hemat berkurang 25.000 karena ongkir 75.000 > potongan harga 50.000
+    expect(m.totalSavings).toBe(base.totalSavings - 25000)
+    // Open commitment bertambah 525.000 (termasuk ongkir 75.000)
+    expect(m.openCommitment).toBe(base.openCommitment + 525000)
+    // On time turun menjadi 5 dari 6 GRN
+    expect(m.onTimeGrns).toBe(base.onTimeGrns)
+    expect(m.totalGrns).toBe(base.totalGrns + 1)
+    expect(m.onTimePct).toBe(Math.round((base.onTimeGrns / (base.totalGrns + 1)) * 100))
 
-    const pupukBudget = m.budgetRows.find((b) => b.category === 'Pupuk & Bibit')!
-    expect(pupukBudget.budget).toBe(2900000)
-    expect(pupukBudget.used).toBe(3090000)
-    expect(pupukBudget.overBudget).toBe(true)
+    const alatBudget = m.budgetRows.find((b) => b.category === 'Alat Pertanian')!
+    expect(alatBudget.budget).toBe(2500000)
+    expect(alatBudget.used).toBe(2880000)
+    expect(alatBudget.overBudget).toBe(true)
   })
 
   it('anggaran kategori hanya menghitung pemakaian & komitmen PO tahun berjalan sedangkan kartu lain tetap', () => {
     const proc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    const currentYear = Number(todayISO().slice(0, 4))
+    const prevYear = currentYear - 1
     const base = calcProcurementMetrics({
       vendors: proc.vendors,
       items: proc.items,
@@ -946,20 +1009,20 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
       vendorInvoices: proc.vendorInvoices,
       vendorPayments: proc.vendorPayments,
       budgets: proc.budgets,
-      budgetYear: 2026,
+      budgetYear: currentYear,
     })
     const refPrice = proc.items.find(
       (it) => it.id === proc.pos[0].item_id,
     )!.ref_price
-    // Tambah 2 PO tahun sebelumnya (2025) di kategori barang proc.pos[0] ("Pupuk & Bibit"):
-    // 1) PO 2025 sudah dibayar penuh Rp1.000.000
-    // 2) PO 2025 belum dibayar / komitmen terbuka Rp400.000
+    // Tambah 2 PO tahun sebelumnya di kategori barang proc.pos[0] ("Pupuk & Bibit"):
+    // 1) PO tahun lalu sudah dibayar penuh Rp1.000.000
+    // 2) PO tahun lalu belum dibayar / komitmen terbuka Rp400.000
     const oldPaidPo = {
       ...proc.pos[0],
-      id: 'PO-2025-901',
-      pr_id: 'PR-2025-901',
-      date: '2025-11-10',
-      eta_date: '2025-11-15',
+      id: `PO-${prevYear}-901`,
+      pr_id: `PR-${prevYear}-901`,
+      date: `${prevYear}-11-10`,
+      eta_date: `${prevYear}-11-15`,
       qty_ordered: 10,
       unit_price: 100000,
       shipping: 0,
@@ -969,10 +1032,10 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
     }
     const oldOpenPo = {
       ...proc.pos[0],
-      id: 'PO-2025-902',
-      pr_id: 'PR-2025-902',
-      date: '2025-12-01',
-      eta_date: '2025-12-10',
+      id: `PO-${prevYear}-902`,
+      pr_id: `PR-${prevYear}-902`,
+      date: `${prevYear}-12-01`,
+      eta_date: `${prevYear}-12-10`,
       qty_ordered: 5,
       unit_price: 80000,
       shipping: 0,
@@ -982,10 +1045,10 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
     }
     const oldGrn = {
       ...proc.grns[0],
-      id: 'GRN-2025-901',
-      number: 'GRN-2025-901',
-      po_id: 'PO-2025-901',
-      date: '2025-11-14',
+      id: `GRN-${prevYear}-901`,
+      number: `GRN-${prevYear}-901`,
+      po_id: oldPaidPo.id,
+      date: `${prevYear}-11-14`,
       qty_received: 10,
       qty_rejected: 0,
       note: null,
@@ -994,10 +1057,10 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
     }
     const oldInv = {
       ...proc.vendorInvoices[0],
-      id: 'INV-2025-901',
-      po_id: 'PO-2025-901',
+      id: `INV-${prevYear}-901`,
+      po_id: oldPaidPo.id,
       invoice_number: 'INV-OLD-1',
-      date: '2025-11-15',
+      date: `${prevYear}-11-15`,
       qty_billed: 10,
       unit_price: 100000,
       shipping: 0,
@@ -1010,12 +1073,12 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
     }
     const oldPay = {
       ...proc.vendorPayments[0],
-      id: 'PAY-2025-901',
-      number: 'PAY-2025-901',
-      po_id: 'PO-2025-901',
-      vendor_invoice_id: 'INV-2025-901',
+      id: `PAY-${prevYear}-901`,
+      number: `PAY-${prevYear}-901`,
+      po_id: oldPaidPo.id,
+      vendor_invoice_id: oldInv.id,
       transaction_id: null,
-      date: '2025-11-20',
+      date: `${prevYear}-11-20`,
       amount: 1000000,
       payment_method: 'transfer' as const,
       note: null,
@@ -1031,18 +1094,19 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
       vendorInvoices: [...proc.vendorInvoices, oldInv],
       vendorPayments: [...proc.vendorPayments, oldPay],
       budgets: proc.budgets,
-      budgetYear: 2026,
+      budgetYear: currentYear,
     })
 
-    expect(m.budgetYear).toBe(2026)
+    expect(m.budgetYear).toBe(currentYear)
 
-    // Anggaran kategori tahun 2026: PO 2025 tidak ikut dihitung
+    // Anggaran kategori tahun berjalan: PO tahun sebelumnya tidak ikut dihitung
+    const basePupuk = base.budgetRows.find((b) => b.category === 'Pupuk & Bibit')!
     const pupukBudget = m.budgetRows.find((b) => b.category === 'Pupuk & Bibit')!
-    expect(pupukBudget.paid).toBe(2565000)
-    expect(pupukBudget.committed).toBe(0)
-    expect(pupukBudget.used).toBe(2565000)
+    expect(pupukBudget.paid).toBe(basePupuk.paid)
+    expect(pupukBudget.committed).toBe(basePupuk.committed)
+    expect(pupukBudget.used).toBe(basePupuk.used)
 
-    // Kartu lain tetap menghitung seluruh PO (termasuk tahun 2025)
+    // Kartu lain tetap menghitung seluruh PO (termasuk tahun sebelumnya)
     expect(m.totalPaid).toBe(base.totalPaid + 1000000)
     expect(m.openCommitment).toBe(base.openCommitment + 400000)
     expect(m.totalSavings).toBe(
@@ -1056,5 +1120,428 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
     expect(vSpend.committedAmount).toBe(
       baseVendorSpend.committedAmount + 400000,
     )
+  })
+})
+
+describe('barang keluar, stok opname, stok minimum, dan pembatalan (Migrasi 07)', () => {
+  beforeEach(() => {
+    resetDemoStore()
+  })
+
+  it('memvalidasi helper murni stok keluar, opname, stok minimum, dan saran pesan ulang', () => {
+    const item = {
+      stock: 5,
+      min_stock: 8,
+      unit: 'sak',
+      archived_at: null,
+    }
+    expect(isItemLowStock(item)).toBe(true)
+    expect(isItemLowStock({ stock: 0, min_stock: 0, archived_at: null })).toBe(
+      false,
+    )
+    expect(
+      isItemLowStock({ stock: 2, min_stock: 5, archived_at: '2026-12-10' }),
+    ).toBe(false)
+    expect(getSuggestedReorderQty(item)).toBe(11)
+    expect(
+      isItemLowStock({
+        stock: item.stock + getSuggestedReorderQty(item),
+        min_stock: item.min_stock,
+        archived_at: null,
+      }),
+    ).toBe(false)
+    expect(getSuggestedReorderQty({ stock: 4, min_stock: 4 })).toBe(4)
+    expect(getSuggestedReorderQty({ stock: 2.5, min_stock: 3.5 })).toBe(5)
+    expect(
+      isItemLowStock({
+        stock: 2.5 + getSuggestedReorderQty({ stock: 2.5, min_stock: 3.5 }),
+        min_stock: 3.5,
+        archived_at: null,
+      }),
+    ).toBe(false)
+
+    expect(
+      validateStockOutInput(item, {
+        date: '2026-12-14',
+        qty: 0,
+        reason_code: 'usage',
+      }).valid,
+    ).toBe(false)
+    expect(
+      validateStockOutInput(item, {
+        date: '2026-12-14',
+        qty: 6,
+        reason_code: 'damaged',
+      }).valid,
+    ).toBe(false)
+    expect(
+      validateStockOutInput(item, {
+        date: '2026-12-14',
+        qty: 5,
+        reason_code: 'sale',
+      }),
+    ).toEqual({ valid: true, error: null, stockAfter: 0 })
+
+    expect(
+      validateStockOpnameInput(item, {
+        date: '2026-12-14',
+        physical_stock: -1,
+      }).valid,
+    ).toBe(false)
+    expect(
+      validateStockOpnameInput(item, {
+        date: '2026-12-14',
+        physical_stock: 0,
+      }),
+    ).toEqual({ valid: true, error: null, delta: -5 })
+
+    expect(
+      canVoidStockMovement({ delta: 4, voided_at: null }, 2, 'sak').allowed,
+    ).toBe(false)
+    expect(
+      canVoidStockMovement({ delta: -3, voided_at: null }, 2, 'sak'),
+    ).toEqual({ allowed: true, error: null, stockAfter: 5 })
+  })
+
+  it('mencatat barang keluar, opname, stok minimum, pembatalan tanpa hapus riwayat, dan tidak menyentuh transaksi maupun Nota', () => {
+    const today = todayISO()
+    const yyyy = today.slice(0, 4)
+    const txBefore = getDemoTransactions(DEMO_BUSINESS_WS_ID)
+    const receiptsBefore = getDemoReceipts(DEMO_BUSINESS_WS_ID)
+    const balanceBefore = summarizeRangeBalance(
+      txBefore,
+      {},
+      `${Number(yyyy) - 1}-01-01`,
+      `${yyyy}-12-31`,
+    ).closing
+
+    // Cek seed awal stok minimum: BRG-02 (9 <= 12), BRG-04 (8 <= 10), BRG-05 (3 <= 5) perlu pesan ulang
+    const seedProc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    const lowSeedIds = getLowStockItems(seedProc.items).map((i) => i.id)
+    expect(lowSeedIds).toContain('BRG-02')
+    expect(lowSeedIds).toContain('BRG-04')
+    expect(lowSeedIds).toContain('BRG-05')
+    expect(lowSeedIds).not.toContain('BRG-01')
+
+    // Atur stok minimum BRG-01 jadi 12; stok 14 -> belum perlu pesan ulang
+    demoSetItemMinStock('BRG-01', 12)
+    expect(
+      isItemLowStock(
+        getDemoProcurement(DEMO_BUSINESS_WS_ID).items.find(
+          (i) => i.id === 'BRG-01',
+        )!,
+      ),
+    ).toBe(false)
+
+    const movBefore = seedProc.stockMovements.length
+
+    // Barang keluar (usage, sale, damaged) & tolak bila stok minus
+    const out1 = demoCreateStockOut(DEMO_BUSINESS_WS_ID, {
+      item_id: 'BRG-01',
+      date: today,
+      qty: 4,
+      reason_code: 'usage',
+      note: 'Pemupukan blok A',
+    })
+    const out2 = demoCreateStockOut(DEMO_BUSINESS_WS_ID, {
+      item_id: 'BRG-01',
+      date: today,
+      qty: 2,
+      reason_code: 'sale',
+    })
+    expect(() =>
+      demoCreateStockOut(DEMO_BUSINESS_WS_ID, {
+        item_id: 'BRG-01',
+        date: today,
+        qty: 9,
+        reason_code: 'damaged',
+      }),
+    ).toThrow(/Stok tidak mencukupi/i)
+
+    // Stok BRG-01 sekarang 14 - 4 - 2 = 8 <= min 12 -> badge "Perlu pesan ulang" muncul
+    let proc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    const brg01AfterOut = proc.items.find((i) => i.id === 'BRG-01')!
+    expect(brg01AfterOut.stock).toBe(8)
+    expect(isItemLowStock(brg01AfterOut)).toBe(true)
+
+    // Stok opname negatif, 0, dan positif
+    const opn1 = demoCreateStockOpname(DEMO_BUSINESS_WS_ID, {
+      item_id: 'BRG-01',
+      date: today,
+      physical_stock: 6,
+      note: 'Selisih karung bocor',
+    })
+    demoCreateStockOpname(DEMO_BUSINESS_WS_ID, {
+      item_id: 'BRG-01',
+      date: today,
+      physical_stock: 6,
+      note: 'Cek ulang sesuai',
+    })
+    const opnPos = demoCreateStockOpname(DEMO_BUSINESS_WS_ID, {
+      item_id: 'BRG-01',
+      date: today,
+      physical_stock: 11,
+      note: 'Temuan karung di gudang selatan',
+    })
+
+    proc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    expect(proc.items.find((i) => i.id === 'BRG-01')?.stock).toBe(11)
+    expect(proc.stockMovements.length).toBe(movBefore + 5)
+    expect(
+      proc.stockMovements.find((m) => m.id === opn1)?.delta,
+    ).toBe(-2)
+    expect(
+      proc.stockMovements.find((m) => m.id === opnPos)?.delta,
+    ).toBe(5)
+    expect(
+      proc.stockLedger.some(
+        (l) => l.ref_type === 'stock_out' && l.delta === -4,
+      ),
+    ).toBe(true)
+    expect(
+      proc.stockLedger.some(
+        (l) => l.ref_type === 'stock_opname' && l.delta === 5,
+      ),
+    ).toBe(true)
+
+    // Batalkan out2 (wajib alasan, riwayat tidak dihapus, panggilan 2x idempoten)
+    expect(() => demoVoidStockMovement(out2, '  ')).toThrow(/Alasan pembatalan/i)
+    const ledgerCountBeforeVoid = proc.stockLedger.length
+    demoVoidStockMovement(out2, 'Salah input jumlah penjualan')
+    demoVoidStockMovement(out2, 'Idempoten')
+
+    proc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    expect(proc.items.find((i) => i.id === 'BRG-01')?.stock).toBe(13)
+    expect(proc.stockMovements.length).toBe(movBefore + 5) // Riwayat tidak dihapus
+    expect(proc.stockMovements.find((m) => m.id === out2)?.voided_at).toBeTruthy()
+    expect(proc.stockLedger.length).toBe(ledgerCountBeforeVoid + 1)
+
+    // Uji batal opname positif ditolak bila stok tidak cukup (akan jadi minus)
+    demoCreateStockOut(DEMO_BUSINESS_WS_ID, {
+      item_id: 'BRG-01',
+      date: today,
+      qty: 10,
+      reason_code: 'damaged',
+    }) // stok = 3
+    expect(() => demoVoidStockMovement(opnPos, 'Coba batal')).toThrow(/minus/i)
+
+    // Update barang min_stock ke 0 via demoUpdateItem -> tidak lagi dipantau
+    demoUpdateItem('BRG-01', {
+      name: brg01AfterOut.name,
+      category_name: brg01AfterOut.category_name,
+      expense_category_id: brg01AfterOut.expense_category_id,
+      unit: brg01AfterOut.unit,
+      ref_price: brg01AfterOut.ref_price,
+      min_stock: 0,
+    })
+    expect(
+      isItemLowStock(
+        getDemoProcurement(DEMO_BUSINESS_WS_ID).items.find(
+          (i) => i.id === 'BRG-01',
+        )!,
+      ),
+    ).toBe(false)
+
+    // Tidak menyentuh transaksi uang, saldo, ataupun Nota
+    const txAfter = getDemoTransactions(DEMO_BUSINESS_WS_ID)
+    const receiptsAfter = getDemoReceipts(DEMO_BUSINESS_WS_ID)
+    expect(txAfter.length).toBe(txBefore.length)
+    expect(receiptsAfter.length).toBe(receiptsBefore.length)
+    expect(
+      summarizeRangeBalance(
+        txAfter,
+        {},
+        `${Number(yyyy) - 1}-01-01`,
+        `${yyyy}-12-31`,
+      ).closing,
+    ).toBe(balanceBefore)
+    expect(out1).toBeTruthy()
+  })
+})
+
+describe('data demo dinamis Kediri: lintas tanggal & konsistensi penuh', () => {
+  it('untuk tanggal hari ini kapan pun, bulan berjalan kedua buku berisi transaksi & tiap tahap pengadaan punya data', () => {
+    const sampleDates = [
+      '2025-01-01',
+      '2026-02-28',
+      '2026-06-15',
+      '2027-01-01',
+      '2028-12-31',
+    ]
+    for (const d of sampleDates) {
+      resetDemoStore(d)
+      const curMonth = d.slice(0, 7)
+
+      for (const wsId of [DEMO_PERSONAL_WS_ID, DEMO_BUSINESS_WS_ID]) {
+        const txs = getDemoTransactions(wsId).filter((t) => !t.voided_at)
+        const curTxs = txs.filter((t) => t.date.startsWith(curMonth))
+        expect(curTxs.some((t) => t.type === 'income')).toBe(true)
+        expect(curTxs.some((t) => t.type === 'expense')).toBe(true)
+        // Tidak ada tanggal transaksi yang melewati hari ini
+        expect(txs.every((t) => t.date <= d)).toBe(true)
+      }
+
+      const proc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+      const stages = buildStageRows(
+        proc.prs,
+        proc.quotes,
+        proc.pos,
+        proc.items,
+        proc.grns,
+        proc.vendorInvoices,
+        proc.vendorPayments,
+      )
+      for (const tab of [1, 2, 3, 4, 5, 6] as const) {
+        expect(stages[tab].length).toBeGreaterThanOrEqual(1)
+      }
+      // Setiap status & cabang tahap pengadaan tersedia
+      expect(stages[1].some((r) => r.status === 'Perlu tindakan')).toBe(true) // perlu penawaran
+      expect(stages[2].some((r) => r.status === 'Menunggu')).toBe(true) // menunggu persetujuan
+      expect(stages[2].some((r) => r.status === 'Bermasalah')).toBe(true) // ditolak
+      expect(stages[3].some((r) => r.actionKind === 'create-po')).toBe(true) // perlu PO
+      expect(stages[3].some((r) => Boolean(r.voided))).toBe(true) // PO batal
+      expect(
+        stages[4].some((r) => r.actionKind === 'create-grn' && !r.canClose),
+      ).toBe(true) // perlu diterima
+      expect(stages[4].some((r) => r.canClose)).toBe(true) // terima sebagian
+      expect(proc.grns.some((g) => !g.voided_at && g.qty_rejected > 0)).toBe(
+        true,
+      ) // ada barang ditolak
+      expect(proc.pos.some((p) => Boolean(p.closed_short))).toBe(true) // sisa ditutup
+      expect(stages[5].some((r) => r.actionKind === 'create-vinv')).toBe(
+        true,
+      ) // perlu tagihan
+      expect(stages[5].some((r) => r.status === 'Bermasalah')).toBe(true) // tagihan selisih
+      expect(stages[6].some((r) => r.actionKind === 'pay')).toBe(true) // siap dibayar
+      expect(stages[6].some((r) => r.status === 'Selesai')).toBe(true) // lunas
+    }
+  })
+
+  it('konsisten di Pribadi & Bisnis (Kediri tanpa Subang/CV): nota, transaksi, pagu, stok & riwayatnya cocok 100%', () => {
+    resetDemoStore()
+    const today = todayISO()
+    const bizWs = getDemoWorkspaces().find((w) => w.id === DEMO_BUSINESS_WS_ID)!
+    expect(bizWs.name).toBe('PT Tani Makmur Sejahtera')
+    expect(bizWs.address).toContain('Kediri')
+
+    // Cek 0 sebutan Subang maupun kata CV pada seluruh isi data demo
+    const serialized = JSON.stringify({
+      workspaces: getDemoWorkspaces(),
+      categories: [
+        ...getDemoCategories(DEMO_PERSONAL_WS_ID),
+        ...getDemoCategories(DEMO_BUSINESS_WS_ID),
+      ],
+      transactions: [
+        ...getDemoTransactions(DEMO_PERSONAL_WS_ID),
+        ...getDemoTransactions(DEMO_BUSINESS_WS_ID),
+      ],
+      receipts: getDemoReceipts(DEMO_BUSINESS_WS_ID),
+      procurement: getDemoProcurement(DEMO_BUSINESS_WS_ID),
+    })
+    expect(serialized).not.toMatch(/Subang/i)
+    expect(serialized).not.toMatch(/\bCV\b/i)
+
+    // Pribadi: seluruh kategori terpakai, punya saldo awal, 1 transaksi batal, 1 kategori arsip
+    const pCats = getDemoCategories(DEMO_PERSONAL_WS_ID)
+    const pTxs = getDemoTransactions(DEMO_PERSONAL_WS_ID)
+    expect(pCats.filter((c) => Boolean(c.archived_at))).toHaveLength(1)
+    expect(pTxs.filter((t) => Boolean(t.voided_at))).toHaveLength(1)
+    const usedCatIds = new Set(
+      pTxs.filter((t) => !t.voided_at).map((t) => t.category_id),
+    )
+    for (const c of pCats) {
+      expect(usedCatIds.has(c.id)).toBe(true)
+    }
+    expect(Object.keys(getDemoOpenings(DEMO_PERSONAL_WS_ID)).length).toBeGreaterThan(0)
+
+    // Bisnis: kelengkapan nota & invoice + cocok dengan transaksi
+    const bTxs = getDemoTransactions(DEMO_BUSINESS_WS_ID)
+    const txById = new Map(bTxs.map((t) => [t.id, t]))
+    const recs = getDemoReceipts(DEMO_BUSINESS_WS_ID)
+    expect(recs.some((r) => r.doc_type === 'receipt' && r.status === 'paid' && !r.voided_at)).toBe(true)
+    expect(recs.some((r) => r.doc_type === 'receipt' && r.status === 'unpaid' && !r.voided_at)).toBe(true)
+    expect(recs.some((r) => r.doc_type === 'invoice' && r.status === 'paid' && !r.voided_at)).toBe(true)
+    expect(recs.some((r) => r.doc_type === 'invoice' && r.status === 'unpaid' && !r.voided_at)).toBe(true)
+    expect(recs.some((r) => Boolean(r.voided_at))).toBe(true)
+    expect(
+      recs.some(
+        (r) =>
+          !r.voided_at &&
+          r.payment_method === 'cash' &&
+          r.cash_received != null &&
+          r.cash_received >
+            calculateReceiptTotals(r.items, r.discount, r.tax_rate, r.doc_type)
+              .total,
+      ),
+    ).toBe(true)
+
+    for (const r of recs) {
+      const total = calculateReceiptTotals(
+        r.items,
+        r.discount,
+        r.tax_rate,
+        r.doc_type,
+      ).total
+      if (r.voided_at) {
+        if (r.transaction_id) {
+          expect(txById.get(r.transaction_id)?.voided_at).toBeTruthy()
+        }
+      } else if (r.status === 'paid') {
+        const pairedTx = r.transaction_id ? txById.get(r.transaction_id) : null
+        expect(pairedTx).toBeTruthy()
+        expect(pairedTx!.voided_at).toBeNull()
+        expect(pairedTx!.type).toBe('income')
+        expect(pairedTx!.amount).toBe(total)
+        expect(pairedTx!.date).toBe(r.date)
+      } else {
+        expect(r.transaction_id).toBeNull()
+      }
+    }
+
+    // Pengadaan: vendor arsip, barang arsip, barang keluar, opname, low stock, pagu terlampaui, bayar PO cocok tx
+    const proc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    expect(proc.vendors.some((v) => Boolean(v.archived_at))).toBe(true)
+    expect(proc.items.some((i) => Boolean(i.archived_at))).toBe(true)
+    expect(proc.stockMovements.some((m) => m.movement_type === 'out' && !m.voided_at)).toBe(true)
+    expect(proc.stockMovements.some((m) => m.movement_type === 'out' && Boolean(m.voided_at))).toBe(true)
+    expect(proc.stockMovements.some((m) => m.movement_type === 'opname')).toBe(true)
+    expect(getLowStockItems(proc.items).length).toBeGreaterThanOrEqual(2)
+
+    const metrics = calcProcurementMetrics({
+      vendors: proc.vendors,
+      items: proc.items,
+      pos: proc.pos,
+      grns: proc.grns,
+      vendorInvoices: proc.vendorInvoices,
+      vendorPayments: proc.vendorPayments,
+      budgets: proc.budgets,
+      budgetYear: Number(today.slice(0, 4)),
+    })
+    expect(metrics.budgetRows.some((b) => b.overBudget)).toBe(true)
+
+    for (const pay of proc.vendorPayments.filter((p) => !p.voided_at)) {
+      const pairedTx = pay.transaction_id ? txById.get(pay.transaction_id) : null
+      expect(pairedTx).toBeTruthy()
+      expect(pairedTx!.voided_at).toBeNull()
+      expect(pairedTx!.type).toBe('expense')
+      expect(pairedTx!.amount).toBe(pay.amount)
+      expect(pairedTx!.date).toBe(pay.date)
+    }
+
+    // Konsistensi stok setiap barang terhadap stockLedger
+    for (const it of proc.items) {
+      const entries = proc.stockLedger.filter((l) => l.item_id === it.id)
+      expect(entries.length).toBeGreaterThan(0)
+      let running = 0
+      for (const e of entries) {
+        expect(e.stock_before).toBe(running)
+        expect(e.stock_after).toBe(
+          Math.round((e.stock_before + e.delta) * 100) / 100,
+        )
+        expect(e.stock_after).toBeGreaterThanOrEqual(0)
+        running = e.stock_after
+      }
+      expect(it.stock).toBe(running)
+    }
   })
 })

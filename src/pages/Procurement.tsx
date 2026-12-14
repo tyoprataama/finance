@@ -1,5 +1,6 @@
-import { useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
 import { createPortal } from 'react-dom'
+import { useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
   Ban,
@@ -42,6 +43,7 @@ import {
   getMinQuoteTotal,
   getPoReceivedQty,
   getProcurementCase,
+  getSuggestedReorderQty,
   hasChosenQuoteChanged,
   needsAction,
   nextPoNumber,
@@ -141,6 +143,7 @@ function statusBadgeClass(st: StageStatus): string {
 }
 
 export default function ProcurementPage() {
+  const [searchParams, setSearchParams] = useSearchParams()
   const { activeWorkspace, isBusiness, categories, reloadTransactions } =
     useFinanceData()
   const {
@@ -430,10 +433,18 @@ export default function ProcurementPage() {
     return { minTotal, chosenTotal, needsReason }
   }, [rfqDraft])
 
-  function openNewPr() {
+  function openNewPr(prefillItemId?: string) {
     const today = todayISO()
-    setPrItemId(activeItems[0]?.id ?? '')
-    setPrQtyRaw('10')
+    const targetId = typeof prefillItemId === 'string' ? prefillItemId : undefined
+    const targetItem =
+      (targetId ? activeItems.find((i) => i.id === targetId) : undefined) ??
+      activeItems[0]
+    setPrItemId(targetItem?.id ?? '')
+    setPrQtyRaw(
+      targetId && targetItem
+        ? String(getSuggestedReorderQty(targetItem))
+        : '10',
+    )
     setPrDate(today)
     setPrNeedDate(shiftDateISO(today, 5))
     setPrRequester('')
@@ -442,6 +453,18 @@ export default function ProcurementPage() {
     setPrErr(null)
     setPrOpen(true)
   }
+
+  useEffect(() => {
+    const prefillId = searchParams.get('buat_pr')
+    if (!prefillId || loading) return
+    const target = activeItems.find((it) => it.id === prefillId)
+    if (!target) return
+    setTab(1)
+    openNewPr(target.id)
+    const nextParams = new URLSearchParams(searchParams)
+    nextParams.delete('buat_pr')
+    setSearchParams(nextParams, { replace: true })
+  }, [searchParams, loading, activeItems])
 
   async function handleCreatePr(e: FormEvent) {
     e.preventDefault()
@@ -1154,7 +1177,7 @@ export default function ProcurementPage() {
         <h1 className="hidden text-[22px] font-bold tracking-tight md:block">
           Pengadaan
         </h1>
-        <Button type="button" onClick={openNewPr}>
+        <Button type="button" onClick={() => openNewPr()}>
           <Plus className="h-4 w-4" />
           Buat permintaan
         </Button>

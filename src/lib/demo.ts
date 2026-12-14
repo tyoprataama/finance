@@ -1,8 +1,8 @@
 // ============================================================
 // Mode Demo — melihat & mencoba UI TANPA login / tanpa Supabase.
-// Data buku Pribadi memakai demo-seed.json; buku Bisnis memakai data contoh
-// CV Tani Makmur Sejahtera (khusus Mode Demo).
-// Semua perubahan hanya di memori tab ini dan kembali ke data awal saat refresh.
+// Data buku Pribadi & Bisnis (PT Tani Makmur Sejahtera, Kediri) dibuat
+// secara dinamis 12 bulan ke belakang dari hari ini (khusus Mode Demo).
+// Semua perubahan hanya di memori tab ini dan kembali ke data awal saat reset.
 // ============================================================
 import type {
   Category,
@@ -10,7 +10,6 @@ import type {
   DocType,
   GoodsReceipt,
   GoodsReceiptInput,
-  PaymentMethod,
   PrApprovalStatus,
   ProcurementBudget,
   ProcurementBudgetInput,
@@ -25,6 +24,10 @@ import type {
   Receipt,
   ReceiptInput,
   StockLedgerEntry,
+  StockMovement,
+  StockOpnameInput,
+  StockOutInput,
+  StockOutReason,
   Transaction,
   TransactionInput,
   Vendor,
@@ -40,7 +43,7 @@ import type {
   WorkspaceKind,
   WorkspaceUpdateInput,
 } from '@/types'
-import { todayISO } from '@/utils/format'
+import { shiftDateISO, todayISO } from '@/utils/format'
 import { calculateReceiptTotals, nextDemoReceiptNumber } from '@/utils/receipt'
 import {
   DEFAULT_PO_NUMBER_FORMAT,
@@ -48,7 +51,9 @@ import {
   canClosePoShort,
   canRecordVendorInvoice,
   canVoidGrn,
+  canVoidStockMovement,
   evaluateVendorInvoiceMatch,
+  formatStockOutReason,
   getPoReceivedQty,
   hasChosenQuoteChanged,
   isPoReceiveDone,
@@ -56,35 +61,13 @@ import {
   nextPoNumber,
   validateGrnInput,
   validatePoNumberFormat,
+  validateStockOpnameInput,
+  validateStockOutInput,
 } from '@/utils/procurement'
-import seed from '@/data/demo-seed.json'
 
 const DEMO_KEY = 'keuanganku-demo'
 export const DEMO_PERSONAL_WS_ID = 'demo-personal'
 export const DEMO_BUSINESS_WS_ID = 'demo-business'
-
-interface SeedCategory {
-  id: string
-  name: string
-  type: 'income' | 'expense'
-  color: string
-}
-interface SeedTransaction {
-  id: string
-  category_id: string | null
-  type: 'income' | 'expense'
-  amount: number
-  note: string | null
-  date: string
-  created_at: string
-}
-interface SeedFile {
-  categories: SeedCategory[]
-  transactions: SeedTransaction[]
-  openings: Record<string, number>
-}
-
-const data = seed as SeedFile
 
 export function isDemoMode(): boolean {
   try {
@@ -110,9 +93,84 @@ function uid(): string {
   return `id-${Math.random().toString(36).slice(2)}-${Date.now()}`
 }
 
-function initialWorkspaces(): Workspace[] {
-  const nowIso = '2026-01-01T00:00:00.000Z'
-  return [
+// ---------- Helper Tanggal Dinamis (12 Bulan ke Belakang) ----------
+function parseIsoParts(iso: string): { year: number; month: number; day: number } {
+  const m = /^(\d{4})-(\d{2})-(\d{2})$/.exec((iso || '').trim())
+  if (!m) {
+    const fallback = todayISO()
+    return {
+      year: Number(fallback.slice(0, 4)),
+      month: Number(fallback.slice(5, 7)),
+      day: Number(fallback.slice(8, 10)),
+    }
+  }
+  return { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) }
+}
+
+function daysInMonth(year: number, month: number): number {
+  return new Date(year, month, 0).getDate()
+}
+
+function ymFromRef(
+  refISO: string,
+  monthsAgo: number,
+): { year: number; month: number; key: string } {
+  const { year, month } = parseIsoParts(refISO)
+  const d = new Date(year, month - 1 - monthsAgo, 1)
+  const y = d.getFullYear()
+  const m = d.getMonth() + 1
+  return { year: y, month: m, key: `${y}-${String(m).padStart(2, '0')}` }
+}
+
+function monthDate(
+  refISO: string,
+  monthsAgo: number,
+  preferredDay: number,
+): string {
+  const { day: refDay } = parseIsoParts(refISO)
+  const { year, month, key } = ymFromRef(refISO, monthsAgo)
+  const maxDay = daysInMonth(year, month)
+  const cap = monthsAgo === 0 ? Math.min(maxDay, refDay) : maxDay
+  const clamped = Math.max(1, Math.min(preferredDay, cap))
+  return `${key}-${String(clamped).padStart(2, '0')}`
+}
+
+interface DemoProcurementState {
+  vendors: Vendor[]
+  items: ProcItem[]
+  vendorPrices: VendorPrice[]
+  stockLedger: StockLedgerEntry[]
+  stockMovements: StockMovement[]
+  prs: PurchaseRequest[]
+  quotes: Quote[]
+  pos: PurchaseOrder[]
+  grns: GoodsReceipt[]
+  vendorInvoices: VendorInvoice[]
+  vendorPayments: VendorPayment[]
+  budgets: ProcurementBudget[]
+}
+
+interface DemoDataset {
+  workspaces: Workspace[]
+  categories: Category[]
+  transactions: Transaction[]
+  openings: Record<string, Record<string, number>>
+  receipts: Receipt[]
+  procurement: DemoProcurementState
+}
+
+function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
+  const ref = /^\d{4}-\d{2}-\d{2}$/.test((referenceDateISO || '').trim())
+    ? referenceDateISO.trim()
+    : todayISO()
+  const yyyy = ref.slice(0, 4)
+  const baseTs = `${monthDate(ref, 11, 1)}T08:00:00.000Z`
+  const curTs = `${monthDate(ref, 0, 1)}T08:00:00.000Z`
+  const voidTs = `${ref}T11:30:00.000Z`
+  const bizShipTo =
+    'Gudang Utama PT Tani Makmur Sejahtera, Jl. Raya Pare - Kediri No. 48, Kab. Kediri'
+
+  const workspaces: Workspace[] = [
     {
       id: DEMO_PERSONAL_WS_ID,
       owner_id: 'demo-user',
@@ -135,52 +193,63 @@ function initialWorkspaces(): Workspace[] {
       is_pkp: false,
       po_number_format: DEFAULT_PO_NUMBER_FORMAT,
       archived_at: null,
-      created_at: nowIso,
-      updated_at: nowIso,
+      created_at: baseTs,
+      updated_at: baseTs,
     },
     {
       id: DEMO_BUSINESS_WS_ID,
       owner_id: 'demo-user',
       kind: 'business',
-      name: 'CV Tani Makmur Sejahtera',
-      business_type: 'Usaha Tani & Sarana Pertanian',
-      address: 'Jl. Raya Persawahan No. 18, Kec. Sukamaju, Kab. Subang',
-      phone: '0812-0000-4821',
+      name: 'PT Tani Makmur Sejahtera',
+      business_type: 'Perdagangan & Sarana Pertanian',
+      address: 'Jl. Raya Pare - Kediri No. 48, Kec. Ngasem, Kab. Kediri, Jawa Timur',
+      phone: '0354-000-8421',
       receipt_footer:
-        'Terima kasih telah berbelanja. Simpan nota sebagai bukti transaksi.',
+        'Terima kasih telah berbelanja di PT Tani Makmur Sejahtera (Kediri). Simpan nota sebagai bukti transaksi.',
       receipt_paper: 80,
       logo_url: null,
-      legal_name: 'CV Tani Makmur Sejahtera',
-      tax_id: '01.234.567.8-439.000',
-      bank_name: 'Bank BRI',
-      bank_account_no: '0123-01-009876-53-1',
-      bank_account_name: 'CV Tani Makmur Sejahtera',
+      legal_name: 'PT Tani Makmur Sejahtera',
+      tax_id: '01.234.567.8-655.000',
+      bank_name: 'Bank Jatim KC Kediri',
+      bank_account_no: '0034-01-009876-53-1',
+      bank_account_name: 'PT Tani Makmur Sejahtera',
       signatory_name: 'Budi Santoso',
       signatory_title: 'Direktur Operasional',
       default_doc_type: 'invoice',
       is_pkp: false,
       po_number_format: DEFAULT_PO_NUMBER_FORMAT,
       archived_at: null,
-      created_at: nowIso,
-      updated_at: nowIso,
+      created_at: baseTs,
+      updated_at: baseTs,
     },
   ]
-}
 
-function initialCategories(): Category[] {
-  const personal: Category[] = data.categories.map((c) => ({
-    id: c.id,
-    user_id: 'demo-user',
-    workspace_id: DEMO_PERSONAL_WS_ID,
-    name: c.name,
-    type: c.type,
-    color: c.color,
-    icon: null,
-    archived_at: null,
-    created_at: '2022-01-01T00:00:00.000Z',
-  }))
+  // 13 kategori Pribadi (4 pemasukan + 8 pengeluaran aktif + 1 pengeluaran arsip)
+  const personalCatSpecs: Array<
+    [string, string, 'income' | 'expense', string, string | null]
+  > = [
+    ['dc1', 'Gaji', 'income', '#46A171', null],
+    ['dc2', 'Freelance', 'income', '#5E9FE8', null],
+    ['dc3', 'Bonus', 'income', '#4FB9C9', null],
+    ['dc4', 'Investasi', 'income', '#2783DE', null],
+    ['dc5', 'Makan', 'expense', '#DE9255', null],
+    ['dc6', 'Transport', 'expense', '#EAC26B', null],
+    ['dc7', 'Belanja', 'expense', '#BF8EDA', null],
+    ['dc8', 'Hiburan', 'expense', '#DF84A8', null],
+    ['dc9', 'Tagihan', 'expense', '#E56458', null],
+    ['dc10', 'Kesehatan', 'expense', '#4EA89B', null],
+    ['dc11', 'Kos', 'expense', '#8C6D46', null],
+    ['dc12', 'Lain-lain', 'expense', '#6B7280', null],
+    [
+      'dc13',
+      'Langganan Lama',
+      'expense',
+      '#9CA3AF',
+      `${monthDate(ref, 2, 1)}T00:00:00.000Z`,
+    ],
+  ]
 
-  const bizSpecs: Array<[string, string, 'income' | 'expense', string]> = [
+  const bizCatSpecs: Array<[string, string, 'income' | 'expense', string]> = [
     ['b-hasil', 'Penjualan Hasil Tani', 'income', '#0f6b59'],
     ['b-sarana', 'Penjualan Sarana Tani', 'income', '#0068c7'],
     ['b-jasa', 'Jasa Olah Lahan', 'income', '#1a7a8c'],
@@ -190,85 +259,98 @@ function initialCategories(): Category[] {
     ['b-gaji', 'Gaji Karyawan', 'expense', '#a8396e'],
     ['b-ops', 'Operasional & Solar', 'expense', '#5c5854'],
   ]
-  const business: Category[] = bizSpecs.map(([id, name, type, color], idx) => ({
-    id,
-    user_id: 'demo-user',
-    workspace_id: DEMO_BUSINESS_WS_ID,
-    name,
-    type,
-    color,
-    icon: null,
-    archived_at: null,
-    created_at: new Date(Date.UTC(2026, 0, 1, 0, idx)).toISOString(),
-  }))
 
-  return [...personal, ...business]
-}
-
-function initialTransactions(): Transaction[] {
-  const personal: Transaction[] = data.transactions.map((t) => ({
-    id: t.id,
-    user_id: 'demo-user',
-    workspace_id: DEMO_PERSONAL_WS_ID,
-    category_id: t.category_id,
-    type: t.type,
-    amount: Number(t.amount),
-    note: t.note ?? null,
-    date: t.date,
-    counterparty: null,
-    payment_method: null,
-    voided_at: null,
-    void_reason: null,
-    created_at: t.created_at,
-  }))
-
-  const bizRows: Array<
-    [string, string, 'income' | 'expense', string, number, string, string | null, PaymentMethod | null]
-  > = [
-    ['btx-1', '2026-12-11', 'income', 'b-hasil', 2450000, 'Penjualan gabah kering Blok Timur', 'Pembeli Lokal', 'transfer'],
-    ['btx-2', '2026-12-10', 'expense', 'b-pupuk', 2565000, 'Pembayaran PO-2026-014 (9 sak Pupuk Urea)', 'Toko Pupuk Subur Jaya', 'transfer'],
-    ['btx-3', '2026-12-09', 'income', 'b-sarana', 960000, 'Struk NT-2612-003 (Pak Hendra (Blok Barat))', 'Pak Hendra (Blok Barat)', 'cash'],
-    ['btx-4', '2026-12-08', 'income', 'b-sarana', 1020000, 'Struk NT-2612-002 (Pelanggan Umum)', 'Pelanggan Umum', 'qris'],
-    ['btx-5', '2026-12-07', 'expense', 'b-ops', 480000, 'Solar traktor & angkut hasil panen', 'SPBU Sukamaju', 'cash'],
-    ['btx-6', '2026-12-06', 'income', 'b-jasa', 1650000, 'Jasa bajak sawah Kelompok Tani Mekar', 'Kelompok Tani Mekar', 'transfer'],
-    ['btx-7', '2026-12-05', 'income', 'b-hasil', 4200000, 'Pelunasan INV/2026/12/001 (Koperasi Agribisnis Karya Tani)', 'Koperasi Agribisnis Karya Tani', 'transfer'],
-    ['btx-8', '2026-12-04', 'expense', 'b-gaji', 3200000, 'Upah tenaga harian & operator gudang', 'Karyawan Gudang', 'transfer'],
-    ['btx-9', '2026-11-26', 'income', 'b-hasil', 6800000, 'Panen padi musim gadu', 'Pembeli Gabah', 'transfer'],
-    ['btx-10', '2026-11-19', 'expense', 'b-pupuk', 2900000, 'Stok pupuk NPK & kompos', 'CV Agro Mandiri Nusantara', 'transfer'],
-    ['btx-11', '2026-11-12', 'income', 'b-jasa', 1900000, 'Jasa panen combine harvester', 'Gapoktan Makmur', 'transfer'],
-    ['btx-12', '2026-11-05', 'expense', 'b-gaji', 3200000, 'Gaji karyawan gudang', 'Karyawan Gudang', 'transfer'],
-  ]
-
-  const business: Transaction[] = bizRows.map(
-    ([id, date, type, category_id, amount, note, counterparty, payment_method]) => ({
+  const categories: Category[] = [
+    ...personalCatSpecs.map(([id, name, type, color, archived_at], idx) => ({
+      id,
+      user_id: 'demo-user',
+      workspace_id: DEMO_PERSONAL_WS_ID,
+      name,
+      type,
+      color,
+      icon: null,
+      archived_at,
+      created_at: new Date(Date.UTC(2025, 0, 1, 0, idx)).toISOString(),
+    })),
+    ...bizCatSpecs.map(([id, name, type, color], idx) => ({
       id,
       user_id: 'demo-user',
       workspace_id: DEMO_BUSINESS_WS_ID,
+      name,
+      type,
+      color,
+      icon: null,
+      archived_at: null,
+      created_at: new Date(Date.UTC(2025, 0, 1, 1, idx)).toISOString(),
+    })),
+  ]
+
+  // ---------- Transaksi Buku Pribadi (12 bulan ke belakang s.d. hari ini) ----------
+  const personalTx: Transaction[] = []
+  let pSeq = 1
+  const addPersonalTx = (
+    monthsAgo: number,
+    day: number,
+    type: 'income' | 'expense',
+    category_id: string,
+    amount: number,
+    note: string,
+    voidInfo?: { voided_at: string; void_reason: string },
+  ) => {
+    const date = monthDate(ref, monthsAgo, day)
+    const idx = pSeq++
+    personalTx.push({
+      id: `ptx-${idx}`,
+      user_id: 'demo-user',
+      workspace_id: DEMO_PERSONAL_WS_ID,
       category_id,
       type,
       amount,
       note,
       date,
-      counterparty,
-      payment_method,
-      voided_at: null,
-      void_reason: null,
-      created_at: `${date}T10:00:00.000Z`,
-    }),
-  )
-
-  return [...personal, ...business]
-}
-
-function initialOpenings(): Record<string, Record<string, number>> {
-  return {
-    [DEMO_PERSONAL_WS_ID]: { ...data.openings },
-    [DEMO_BUSINESS_WS_ID]: { '2026-11': 12500000 },
+      counterparty: null,
+      payment_method: null,
+      voided_at: voidInfo?.voided_at ?? null,
+      void_reason: voidInfo?.void_reason ?? null,
+      created_at: `${date}T${String(8 + (idx % 10)).padStart(2, '0')}:00:00.000Z`,
+    })
   }
-}
 
-function initialReceipts(): Receipt[] {
-  const mkItem = (
+  for (let m = 11; m >= 0; m--) {
+    const varStep = (11 - m) % 4
+    // Wajib ada tiap bulan: gaji, kos, makan, transport, tagihan, hiburan, lain-lain
+    addPersonalTx(m, 1, 'income', 'dc1', 6800000, 'Gaji bulanan')
+    addPersonalTx(m, 2, 'expense', 'dc11', 1250000, 'Sewa kos bulanan')
+    addPersonalTx(m, 4, 'expense', 'dc9', 420000 + varStep * 25000, 'Listrik, air & internet')
+    addPersonalTx(m, 6, 'expense', 'dc5', 385000 + varStep * 15000, 'Belanja makan & sembako')
+    addPersonalTx(m, 9, 'expense', 'dc6', 180000 + varStep * 10000, 'BBM & parkir harian')
+    addPersonalTx(m, 12, 'expense', 'dc8', 165000 + varStep * 20000, 'Nonton & ngopi akhir pekan')
+    addPersonalTx(m, 15, 'expense', 'dc5', 290000 + varStep * 15000, 'Makan siang kerja & lauk')
+    addPersonalTx(m, 18, 'expense', 'dc12', 110000 + varStep * 15000, 'Perlengkapan harian & lain-lain')
+
+    // Kategori tambahan bergantian agar semua kategori terpakai alami
+    if (m % 2 === 0) {
+      addPersonalTx(m, 11, 'income', 'dc2', 950000 + varStep * 150000, 'Proyek desain & laporan')
+      addPersonalTx(m, 14, 'expense', 'dc7', 340000, 'Belanja kebutuhan rumah')
+    } else {
+      addPersonalTx(m, 13, 'expense', 'dc10', 225000, 'Vitamin & periksa rutin')
+      addPersonalTx(m, 20, 'income', 'dc4', 275000, 'Imbal hasil reksa dana')
+    }
+    if (m === 6 || m === 0) {
+      addPersonalTx(m, 7, 'income', 'dc3', 1200000, 'Bonus kinerja kuartalan')
+    }
+    if (m === 10 || m === 5) {
+      addPersonalTx(m, 8, 'expense', 'dc13', 99000, 'Paket streaming lama (arsip)')
+    }
+  }
+  // 1 transaksi batal di bulan berjalan
+  addPersonalTx(0, 5, 'expense', 'dc7', 450000, 'Belanja elektronik (ganda)', {
+    voided_at: voidTs,
+    void_reason: 'Salah catat nominal ganda',
+  })
+
+  // ---------- Struk & Invoice Bisnis (Kediri & sekitarnya) ----------
+  const mkReceiptItem = (
     receipt_id: string,
     idx: number,
     name: string,
@@ -285,297 +367,386 @@ function initialReceipts(): Receipt[] {
     unit_price,
   })
 
-  return [
+  const dInvPaid = monthDate(ref, 0, 3)
+  const dQrisPaid = monthDate(ref, 0, 5)
+  const dStrukUnpaid = monthDate(ref, 0, 7)
+  const dCashChange = monthDate(ref, 0, 9)
+  const dVoidedRec = monthDate(ref, 0, 10)
+  const dInvUnpaid = monthDate(ref, 0, 11)
+
+  const usedRecNumbers: string[] = []
+  const nextSeedRecNo = (dateISO: string, docType: 'receipt' | 'invoice') => {
+    const num = nextDemoReceiptNumber(usedRecNumbers, dateISO, docType)
+    usedRecNumbers.push(num)
+    return num
+  }
+
+  const invPaidNo = nextSeedRecNo(dInvPaid, 'invoice')
+  const invUnpaidNo = nextSeedRecNo(dInvUnpaid, 'invoice')
+  const qrisPaidNo = nextSeedRecNo(dQrisPaid, 'receipt')
+  const strukUnpaidNo = nextSeedRecNo(dStrukUnpaid, 'receipt')
+  const cashChangeNo = nextSeedRecNo(dCashChange, 'receipt')
+  const voidedRecNo = nextSeedRecNo(dVoidedRec, 'receipt')
+
+  const invPaidItems = [
+    mkReceiptItem('rec-inv-paid', 0, 'Beras Medium Hasil Panen (50 kg)', 'karung', 7, 600000),
+  ]
+  const qrisPaidItems = [
+    mkReceiptItem('rec-qris-paid', 0, 'Pupuk NPK Phonska 50 kg', 'sak', 3, 340000),
+  ]
+  const cashChangeItems = [
+    mkReceiptItem('rec-cash-change', 0, 'Bibit Padi Inpari 32 (5 kg)', 'pack', 8, 75000),
+    mkReceiptItem('rec-cash-change', 1, 'Pestisida Organik 1 L', 'botol', 3, 120000),
+  ]
+  const voidedRecItems = [
+    mkReceiptItem('rec-voided', 0, 'Pestisida Organik 1 L', 'botol', 4, 115000),
+  ]
+
+  const invPaidTotal = calculateReceiptTotals(invPaidItems, 0, 0, 'invoice').total
+  const qrisPaidTotal = calculateReceiptTotals(qrisPaidItems, 0, 0, 'receipt').total
+  const cashChangeTotal = calculateReceiptTotals(cashChangeItems, 0, 0, 'receipt').total
+  const voidedRecTotal = calculateReceiptTotals(voidedRecItems, 0, 0, 'receipt').total
+
+  const receipts: Receipt[] = [
     {
-      id: 'rec-2',
+      id: 'rec-inv-unpaid',
       workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
       doc_type: 'invoice',
-      number: 'INV/2026/12/002',
-      date: '2026-12-10',
-      customer_name: 'Kelompok Tani Harapan Baru',
+      number: invUnpaidNo,
+      date: dInvUnpaid,
+      customer_name: 'Kelompok Tani Harapan Pare',
       payment_method: 'transfer',
       status: 'unpaid',
       discount: 100000,
       tax_rate: 0,
-      due_date: '2026-12-25',
-      customer_address: 'Desa Sukasari RT 03/02, Kab. Subang',
-      customer_tax_id: '02.555.111.2-439.000',
-      note: null,
+      cash_received: null,
+      due_date: shiftDateISO(dInvUnpaid, 14),
+      customer_address: 'Jl. Pb Sudirman No. 12, Kec. Pare, Kab. Kediri',
+      customer_tax_id: '02.555.111.2-655.000',
+      note: 'Jatuh tempo 14 hari',
       transaction_id: null,
       paid_at: null,
       voided_at: null,
       void_reason: null,
-      created_at: '2026-12-10T09:00:00.000Z',
-      updated_at: '2026-12-10T09:00:00.000Z',
+      created_at: `${dInvUnpaid}T09:00:00.000Z`,
+      updated_at: `${dInvUnpaid}T09:00:00.000Z`,
       items: [
-        mkItem('rec-2', 0, 'Sprayer Elektrik 16 L', 'unit', 2, 540000),
-        mkItem('rec-2', 1, 'Cangkul Baja Gagang Kayu', 'unit', 10, 85000),
+        mkReceiptItem('rec-inv-unpaid', 0, 'Sprayer Elektrik 16 L', 'unit', 2, 540000),
+        mkReceiptItem('rec-inv-unpaid', 1, 'Cangkul Baja Gagang Kayu', 'unit', 10, 85000),
       ],
     },
     {
-      id: 'rec-3',
+      id: 'rec-voided',
       workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
       doc_type: 'receipt',
-      number: 'NT-2612-003',
-      date: '2026-12-09',
-      customer_name: 'Pak Hendra (Blok Barat)',
+      number: voidedRecNo,
+      date: dVoidedRec,
+      customer_name: 'UD Berkah Panen Tulungagung',
       payment_method: 'cash',
       status: 'paid',
       discount: 0,
       tax_rate: 0,
+      cash_received: 500000,
       due_date: null,
       customer_address: null,
       customer_tax_id: null,
       note: null,
-      transaction_id: 'btx-3',
-      paid_at: '2026-12-09T10:00:00.000Z',
-      voided_at: null,
-      void_reason: null,
-      created_at: '2026-12-09T10:00:00.000Z',
-      updated_at: '2026-12-09T10:00:00.000Z',
-      items: [
-        mkItem('rec-3', 0, 'Bibit Padi Inpari 32 (5 kg)', 'pack', 8, 75000),
-        mkItem('rec-3', 1, 'Pestisida Organik 1 L', 'botol', 3, 120000),
-      ],
+      transaction_id: 'btx-rec-void',
+      paid_at: `${dVoidedRec}T09:30:00.000Z`,
+      voided_at: voidTs,
+      void_reason: 'Salah input nama pembeli',
+      created_at: `${dVoidedRec}T09:30:00.000Z`,
+      updated_at: voidTs,
+      items: voidedRecItems,
     },
     {
-      id: 'rec-4',
+      id: 'rec-cash-change',
       workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
       doc_type: 'receipt',
-      number: 'NT-2612-002',
-      date: '2026-12-08',
-      customer_name: 'Pelanggan Umum',
-      payment_method: 'qris',
+      number: cashChangeNo,
+      date: dCashChange,
+      customer_name: 'Pak Hendra (Ngasem, Kediri)',
+      payment_method: 'cash',
       status: 'paid',
       discount: 0,
       tax_rate: 0,
+      cash_received: 1000000,
       due_date: null,
       customer_address: null,
       customer_tax_id: null,
-      note: null,
-      transaction_id: 'btx-4',
-      paid_at: '2026-12-08T10:00:00.000Z',
+      note: 'Pembayaran tunai di toko',
+      transaction_id: 'btx-rec-cash',
+      paid_at: `${dCashChange}T10:00:00.000Z`,
       voided_at: null,
       void_reason: null,
-      created_at: '2026-12-08T10:00:00.000Z',
-      updated_at: '2026-12-08T10:00:00.000Z',
-      items: [mkItem('rec-4', 0, 'Pupuk NPK Phonska 50 kg', 'sak', 3, 340000)],
+      created_at: `${dCashChange}T10:00:00.000Z`,
+      updated_at: `${dCashChange}T10:00:00.000Z`,
+      items: cashChangeItems,
     },
     {
-      id: 'rec-5',
+      id: 'rec-struk-unpaid',
       workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
       doc_type: 'receipt',
-      number: 'NT-2612-001',
-      date: '2026-12-06',
-      customer_name: 'Bu Wati (Tani Jaya)',
+      number: strukUnpaidNo,
+      date: dStrukUnpaid,
+      customer_name: 'Bu Wati (Kios Tani Nganjuk)',
       payment_method: 'transfer',
       status: 'unpaid',
       discount: 0,
       tax_rate: 0,
+      cash_received: null,
       due_date: null,
       customer_address: null,
       customer_tax_id: null,
-      note: null,
+      note: 'Menunggu konfirmasi transfer',
       transaction_id: null,
       paid_at: null,
       voided_at: null,
       void_reason: null,
-      created_at: '2026-12-06T10:00:00.000Z',
-      updated_at: '2026-12-06T10:00:00.000Z',
-      items: [mkItem('rec-5', 0, 'Cangkul Baja Gagang Kayu', 'unit', 5, 85000)],
+      created_at: `${dStrukUnpaid}T10:00:00.000Z`,
+      updated_at: `${dStrukUnpaid}T10:00:00.000Z`,
+      items: [
+        mkReceiptItem('rec-struk-unpaid', 0, 'Cangkul Baja Gagang Kayu', 'unit', 5, 85000),
+      ],
     },
     {
-      id: 'rec-1',
+      id: 'rec-qris-paid',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      user_id: 'demo-user',
+      doc_type: 'receipt',
+      number: qrisPaidNo,
+      date: dQrisPaid,
+      customer_name: 'Pelanggan Umum Kediri',
+      payment_method: 'qris',
+      status: 'paid',
+      discount: 0,
+      tax_rate: 0,
+      cash_received: null,
+      due_date: null,
+      customer_address: null,
+      customer_tax_id: null,
+      note: null,
+      transaction_id: 'btx-rec-qris',
+      paid_at: `${dQrisPaid}T10:00:00.000Z`,
+      voided_at: null,
+      void_reason: null,
+      created_at: `${dQrisPaid}T10:00:00.000Z`,
+      updated_at: `${dQrisPaid}T10:00:00.000Z`,
+      items: qrisPaidItems,
+    },
+    {
+      id: 'rec-inv-paid',
       workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
       doc_type: 'invoice',
-      number: 'INV/2026/12/001',
-      date: '2026-12-05',
-      customer_name: 'Koperasi Agribisnis Karya Tani',
+      number: invPaidNo,
+      date: dInvPaid,
+      customer_name: 'Koperasi Agribisnis Brantas',
       payment_method: 'transfer',
       status: 'paid',
       discount: 0,
       tax_rate: 0,
-      due_date: '2026-12-19',
-      customer_address: 'Jl. Padi Raya No. 4, Karawang',
-      customer_tax_id: '03.412.888.1-408.000',
+      cash_received: null,
+      due_date: shiftDateISO(dInvPaid, 14),
+      customer_address: 'Jl. Dhoho No. 24, Kota Kediri',
+      customer_tax_id: '03.412.888.1-622.000',
       note: null,
-      transaction_id: 'btx-7',
-      paid_at: '2026-12-05T10:00:00.000Z',
+      transaction_id: 'btx-rec-inv-paid',
+      paid_at: `${dInvPaid}T10:00:00.000Z`,
       voided_at: null,
       void_reason: null,
-      created_at: '2026-12-05T10:00:00.000Z',
-      updated_at: '2026-12-05T10:00:00.000Z',
-      items: [
-        mkItem('rec-1', 0, 'Beras Medium Hasil Panen (50 kg)', 'karung', 7, 600000),
-      ],
+      created_at: `${dInvPaid}T10:00:00.000Z`,
+      updated_at: `${dInvPaid}T10:00:00.000Z`,
+      items: invPaidItems,
     },
   ]
-}
 
-interface DemoProcurementState {
-  vendors: Vendor[]
-  items: ProcItem[]
-  vendorPrices: VendorPrice[]
-  stockLedger: StockLedgerEntry[]
-  prs: PurchaseRequest[]
-  quotes: Quote[]
-  pos: PurchaseOrder[]
-  grns: GoodsReceipt[]
-  vendorInvoices: VendorInvoice[]
-  vendorPayments: VendorPayment[]
-  budgets: ProcurementBudget[]
-}
-
-function initialDemoProcurement(): DemoProcurementState {
-  const ts = '2026-12-01T08:00:00.000Z'
-  const ws = DEMO_BUSINESS_WS_ID
+  // ---------- Vendor (4 aktif + 1 arsip, Kediri & sekitarnya) ----------
   const vendors: Vendor[] = [
     {
       id: 'V-01',
-      workspace_id: ws,
+      workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
-      name: 'CV Agro Mandiri Nusantara',
+      name: 'PT Agro Mandiri Kediri',
       specialty: 'Pupuk & Bibit',
-      city: 'Bandung',
-      phone: '022-000-8812',
+      city: 'Kediri',
+      phone: '0354-000-8812',
       payment_term: 'Net 14',
       archived_at: null,
-      created_at: ts,
-      updated_at: ts,
+      created_at: baseTs,
+      updated_at: baseTs,
     },
     {
       id: 'V-02',
-      workspace_id: ws,
+      workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
-      name: 'Toko Pupuk Subur Jaya',
+      name: 'Toko Pupuk Subur Nganjuk',
       specialty: 'Pupuk & Pestisida',
-      city: 'Subang',
-      phone: '0260-000-4410',
+      city: 'Nganjuk',
+      phone: '0358-000-4410',
       payment_term: 'Net 7',
       archived_at: null,
-      created_at: ts,
-      updated_at: ts,
+      created_at: baseTs,
+      updated_at: baseTs,
     },
     {
       id: 'V-03',
-      workspace_id: ws,
+      workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
-      name: 'PT Tani Lestari Makmur',
+      name: 'PT Tani Lestari Tulungagung',
       specialty: 'Pupuk, Bibit & Alat',
-      city: 'Karawang',
-      phone: '0267-000-9901',
+      city: 'Tulungagung',
+      phone: '0355-000-9901',
       payment_term: 'Net 30',
       archived_at: null,
-      created_at: ts,
-      updated_at: ts,
+      created_at: baseTs,
+      updated_at: baseTs,
     },
     {
       id: 'V-04',
-      workspace_id: ws,
+      workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
-      name: 'UD Benih Sejahtera',
+      name: 'UD Benih Sejahtera Jombang',
       specialty: 'Bibit & Alat',
-      city: 'Indramayu',
-      phone: '0234-000-2219',
+      city: 'Jombang',
+      phone: '0321-000-2219',
       payment_term: 'Net 7',
       archived_at: null,
-      created_at: ts,
-      updated_at: ts,
+      created_at: baseTs,
+      updated_at: baseTs,
+    },
+    {
+      id: 'V-05',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      user_id: 'demo-user',
+      name: 'UD Mitra Tani Blitar',
+      specialty: 'Alat Pertanian',
+      city: 'Blitar',
+      phone: '0342-000-7731',
+      payment_term: 'Net 14',
+      archived_at: `${monthDate(ref, 1, 15)}T09:00:00.000Z`,
+      created_at: baseTs,
+      updated_at: baseTs,
     },
   ]
 
+  // ---------- Barang (6 aktif + 1 arsip; stok akhir dihitung dari ledger kronologis) ----------
   const items: ProcItem[] = [
     {
       id: 'BRG-01',
-      workspace_id: ws,
+      workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
       name: 'Pupuk Urea 50 kg',
       category_name: 'Pupuk & Bibit',
       expense_category_id: 'b-pupuk',
       unit: 'sak',
       ref_price: 295000,
-      stock: 14,
+      stock: 0,
+      min_stock: 10,
       archived_at: null,
-      created_at: ts,
-      updated_at: ts,
+      created_at: baseTs,
+      updated_at: curTs,
     },
     {
       id: 'BRG-02',
-      workspace_id: ws,
+      workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
       name: 'Pupuk NPK Phonska 50 kg',
       category_name: 'Pupuk & Bibit',
       expense_category_id: 'b-pupuk',
       unit: 'sak',
       ref_price: 340000,
-      stock: 9,
+      stock: 0,
+      min_stock: 12,
       archived_at: null,
-      created_at: ts,
-      updated_at: ts,
+      created_at: baseTs,
+      updated_at: curTs,
     },
     {
       id: 'BRG-03',
-      workspace_id: ws,
+      workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
       name: 'Bibit Padi Inpari 32 (5 kg)',
       category_name: 'Pupuk & Bibit',
       expense_category_id: 'b-pupuk',
       unit: 'pack',
       ref_price: 75000,
-      stock: 22,
+      stock: 0,
+      min_stock: 15,
       archived_at: null,
-      created_at: ts,
-      updated_at: ts,
+      created_at: baseTs,
+      updated_at: curTs,
     },
     {
       id: 'BRG-04',
-      workspace_id: ws,
+      workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
       name: 'Pestisida Organik 1 L',
       category_name: 'Pestisida & Obat',
       expense_category_id: 'b-pest',
       unit: 'botol',
       ref_price: 115000,
-      stock: 11,
+      stock: 0,
+      min_stock: 10,
       archived_at: null,
-      created_at: ts,
-      updated_at: ts,
+      created_at: baseTs,
+      updated_at: curTs,
     },
     {
       id: 'BRG-05',
-      workspace_id: ws,
+      workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
       name: 'Sprayer Elektrik 16 L',
       category_name: 'Alat Pertanian',
       expense_category_id: 'b-alat',
       unit: 'unit',
       ref_price: 540000,
-      stock: 3,
+      stock: 0,
+      min_stock: 5,
       archived_at: null,
-      created_at: ts,
-      updated_at: ts,
+      created_at: baseTs,
+      updated_at: curTs,
     },
     {
       id: 'BRG-06',
-      workspace_id: ws,
+      workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
       name: 'Cangkul Baja Gagang Kayu',
       category_name: 'Alat Pertanian',
       expense_category_id: 'b-alat',
       unit: 'unit',
       ref_price: 85000,
-      stock: 8,
+      stock: 0,
+      min_stock: 0,
       archived_at: null,
-      created_at: ts,
-      updated_at: ts,
+      created_at: baseTs,
+      updated_at: curTs,
+    },
+    {
+      id: 'BRG-07',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      user_id: 'demo-user',
+      name: 'Sabit Baja Karbon (Model Lama)',
+      category_name: 'Alat Pertanian',
+      expense_category_id: 'b-alat',
+      unit: 'unit',
+      ref_price: 65000,
+      stock: 0,
+      min_stock: 0,
+      archived_at: `${monthDate(ref, 1, 20)}T09:00:00.000Z`,
+      created_at: baseTs,
+      updated_at: curTs,
     },
   ]
 
+  // ---------- Daftar Harga Vendor (dengan riwayat harga) ----------
+  const vpDate1 = monthDate(ref, 1, 5)
+  const vpDate2 = monthDate(ref, 1, 18)
+  const vpOldDate = monthDate(ref, 3, 10)
   const mkVp = (
     id: string,
     vendor_id: string,
@@ -584,177 +755,254 @@ function initialDemoProcurement(): DemoProcurementState {
     shipping: number,
     lead_days: number,
     effective_date: string,
+    history: VendorPrice['history'] = [],
   ): VendorPrice => ({
     id,
-    workspace_id: ws,
+    workspace_id: DEMO_BUSINESS_WS_ID,
     vendor_id,
     item_id,
     unit_price,
     shipping,
     lead_days,
     effective_date,
-    history: [],
-    created_at: ts,
-    updated_at: ts,
+    history,
+    created_at: baseTs,
+    updated_at: curTs,
   })
 
-  // V-03 sengaja belum punya harga untuk BRG-02 (NPK) sesuai mockup
+  // V-03 sengaja belum punya harga untuk BRG-02 agar contoh kolom kosong terlihat
   const vendorPrices: VendorPrice[] = [
-    mkVp('VP-1', 'V-01', 'BRG-01', 285000, 0, 2, '2026-12-01'),
-    mkVp('VP-2', 'V-01', 'BRG-02', 335000, 0, 2, '2026-12-01'),
-    mkVp('VP-3', 'V-01', 'BRG-03', 72000, 15000, 2, '2026-12-02'),
-    mkVp('VP-4', 'V-01', 'BRG-04', 115000, 0, 3, '2026-11-25'),
-    mkVp('VP-5', 'V-02', 'BRG-01', 295000, 50000, 3, '2026-12-01'),
-    mkVp('VP-6', 'V-02', 'BRG-02', 340000, 0, 3, '2026-12-01'),
-    mkVp('VP-7', 'V-02', 'BRG-04', 110000, 0, 2, '2026-11-27'),
-    mkVp('VP-8', 'V-02', 'BRG-06', 84000, 10000, 2, '2026-12-01'),
-    mkVp('VP-9', 'V-03', 'BRG-01', 310000, 0, 4, '2026-11-28'),
-    mkVp('VP-10', 'V-03', 'BRG-05', 545000, 25000, 5, '2026-12-01'),
-    mkVp('VP-11', 'V-03', 'BRG-06', 82000, 25000, 4, '2026-12-01'),
-    mkVp('VP-12', 'V-04', 'BRG-03', 70000, 20000, 3, '2026-12-04'),
-    mkVp('VP-13', 'V-04', 'BRG-05', 520000, 0, 2, '2026-12-04'),
-    mkVp('VP-14', 'V-04', 'BRG-06', 85000, 0, 2, '2026-12-04'),
+    mkVp('VP-1', 'V-01', 'BRG-01', 285000, 0, 2, vpDate2, [
+      { unit_price: 292000, shipping: 0, lead_days: 2, effective_date: vpOldDate },
+    ]),
+    mkVp('VP-2', 'V-01', 'BRG-02', 335000, 0, 2, vpDate2),
+    mkVp('VP-3', 'V-01', 'BRG-03', 72000, 15000, 2, vpDate2),
+    mkVp('VP-4', 'V-01', 'BRG-04', 115000, 0, 3, vpDate1),
+    mkVp('VP-5', 'V-02', 'BRG-01', 295000, 50000, 3, vpDate1),
+    mkVp('VP-6', 'V-02', 'BRG-02', 340000, 0, 3, vpDate1),
+    mkVp('VP-7', 'V-02', 'BRG-04', 110000, 0, 2, vpDate2, [
+      { unit_price: 112000, shipping: 0, lead_days: 2, effective_date: vpOldDate },
+    ]),
+    mkVp('VP-8', 'V-02', 'BRG-06', 84000, 10000, 2, vpDate1),
+    mkVp('VP-9', 'V-03', 'BRG-01', 310000, 0, 4, vpDate1),
+    mkVp('VP-10', 'V-03', 'BRG-05', 545000, 25000, 5, vpDate1),
+    mkVp('VP-11', 'V-03', 'BRG-06', 80000, 0, 3, vpDate2),
+    mkVp('VP-12', 'V-04', 'BRG-03', 70000, 20000, 3, vpDate2),
+    mkVp('VP-13', 'V-04', 'BRG-05', 520000, 0, 2, vpDate2),
+    mkVp('VP-14', 'V-04', 'BRG-06', 85000, 0, 2, vpDate1),
   ]
 
-  const stockLedger: StockLedgerEntry[] = [
-    {
-      id: 'STK-1',
-      workspace_id: ws,
-      item_id: 'BRG-04',
-      date: '2026-12-01',
-      delta: 8,
-      stock_before: 3,
-      stock_after: 11,
-      ref_type: 'grn',
-      ref_code: 'GRN-2026-013',
-      note: 'Penerimaan PO-2026-013',
-      created_at: ts,
+  // ---------- Pengadaan: seluruh tahap (1..6) & semua status ----------
+  // Tanggal PO aktif berada di bulan berjalan (monthsAgo = 0) dan <= refISO.
+  const dPo1 = monthDate(ref, 0, 1) // PO batal
+  const dPo2 = monthDate(ref, 0, 2) // PO perlu diterima
+  const dPo3 = monthDate(ref, 0, 2) // PO terima sebagian + ditolak
+  const dPo4 = monthDate(ref, 0, 3) // PO perlu tagihan
+  const dPo5 = monthDate(ref, 0, 4) // PO tagihan selisih
+  const dPo6 = monthDate(ref, 0, 5) // PO siap dibayar
+  const dPo7 = monthDate(ref, 0, 6) // PO lunas + tutup sisa + ditolak
+
+  const dGrn3 = monthDate(ref, 0, 4)
+  const dGrn4 = monthDate(ref, 0, 5)
+  const dGrn5 = monthDate(ref, 0, 6)
+  const dGrn6 = monthDate(ref, 0, 7)
+  const dGrn7 = monthDate(ref, 0, 8)
+
+  const dVinv5 = monthDate(ref, 0, 7)
+  const dVinv6 = monthDate(ref, 0, 8)
+  const dVinv7 = monthDate(ref, 0, 9)
+  const dPay7 = monthDate(ref, 0, 10)
+
+  const dPr1 = monthDate(ref, 0, 10)
+  const dPr2 = monthDate(ref, 0, 9)
+  const dPr3 = monthDate(ref, 0, 8)
+  const dPr4 = monthDate(ref, 0, 7)
+  const dPrFromPo = (poDate: string) => shiftDateISO(poDate, -3)
+
+  const itemMap = new Map(items.map((it) => [it.id, it]))
+  const mkPr = (
+    id: string,
+    number: string,
+    date: string,
+    itemId: string,
+    qty: number,
+    requester: string,
+    approver: string,
+    note: string,
+    approval_status: PrApprovalStatus,
+    opts?: {
+      approval_note?: string | null
+      reason_non_cheapest?: string | null
+      voided_at?: string | null
+      void_reason?: string | null
     },
-    {
-      id: 'STK-2',
-      workspace_id: ws,
-      item_id: 'BRG-01',
-      date: '2026-12-07',
-      delta: 9,
-      stock_before: 5,
-      stock_after: 14,
-      ref_type: 'grn',
-      ref_code: 'GRN-2026-014',
-      note: 'Penerimaan sebagian PO-2026-014',
-      created_at: ts,
-    },
-    {
-      id: 'STK-3',
-      workspace_id: ws,
-      item_id: 'BRG-05',
-      date: '2026-12-08',
-      delta: 3,
-      stock_before: 0,
-      stock_after: 3,
-      ref_type: 'grn',
-      ref_code: 'GRN-2026-015',
-      note: 'Penerimaan PO-2026-015',
-      created_at: ts,
-    },
-  ]
+  ): PurchaseRequest => {
+    const it = itemMap.get(itemId)!
+    return {
+      id,
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      user_id: 'demo-user',
+      number,
+      date,
+      item_id: it.id,
+      item_name: it.name,
+      unit: it.unit,
+      qty,
+      ref_price: it.ref_price,
+      need_date: shiftDateISO(date, 7),
+      requester,
+      approver,
+      note,
+      approval_status,
+      approval_note: opts?.approval_note ?? null,
+      approved_at:
+        approval_status === 'pending' ? null : `${date}T10:00:00.000Z`,
+      reason_non_cheapest: opts?.reason_non_cheapest ?? null,
+      voided_at: opts?.voided_at ?? null,
+      void_reason: opts?.void_reason ?? null,
+      created_at: `${date}T08:00:00.000Z`,
+      updated_at: `${date}T10:00:00.000Z`,
+    }
+  }
 
   const prs: PurchaseRequest[] = [
-    {
-      id: 'PR-2026-016',
-      workspace_id: ws,
-      user_id: 'demo-user',
-      number: 'PR-2026-016',
-      date: '2026-12-10',
-      item_id: 'BRG-03',
-      item_name: 'Bibit Padi Inpari 32 (5 kg)',
-      unit: 'pack',
-      qty: 15,
-      ref_price: 75000,
-      need_date: '2026-12-18',
-      requester: 'Pak Agus',
-      approver: 'Budi Santoso (Pemilik)',
-      note: 'Tanam Blok Selatan',
-      approval_status: 'pending',
-      approval_note: null,
-      approved_at: null,
-      reason_non_cheapest: null,
-      voided_at: null,
-      void_reason: null,
-      created_at: '2026-12-10T08:00:00.000Z',
-      updated_at: '2026-12-10T08:00:00.000Z',
-    },
-    {
-      id: 'PR-2026-015',
-      workspace_id: ws,
-      user_id: 'demo-user',
-      number: 'PR-2026-015',
-      date: '2026-12-05',
-      item_id: 'BRG-05',
-      item_name: 'Sprayer Elektrik 16 L',
-      unit: 'unit',
-      qty: 4,
-      ref_price: 540000,
-      need_date: '2026-12-10',
-      requester: 'Rina',
-      approver: 'Budi Santoso (Pemilik)',
-      note: 'Ganti unit rusak',
-      approval_status: 'approved',
-      approval_note: null,
-      approved_at: '2026-12-05T10:00:00.000Z',
-      reason_non_cheapest: null,
-      voided_at: null,
-      void_reason: null,
-      created_at: '2026-12-05T08:00:00.000Z',
-      updated_at: '2026-12-05T10:00:00.000Z',
-    },
-    {
-      id: 'PR-2026-014',
-      workspace_id: ws,
-      user_id: 'demo-user',
-      number: 'PR-2026-014',
-      date: '2026-12-03',
-      item_id: 'BRG-01',
-      item_name: 'Pupuk Urea 50 kg',
-      unit: 'sak',
-      qty: 10,
-      ref_price: 295000,
-      need_date: '2026-12-08',
-      requester: 'Pak Agus',
-      approver: 'Budi Santoso (Pemilik)',
-      note: 'Pemupukan Blok Utara',
-      approval_status: 'approved',
-      approval_note: null,
-      approved_at: '2026-12-04T08:00:00.000Z',
-      reason_non_cheapest: null,
-      voided_at: null,
-      void_reason: null,
-      created_at: '2026-12-03T08:00:00.000Z',
-      updated_at: '2026-12-04T08:00:00.000Z',
-    },
-    {
-      id: 'PR-2026-013',
-      workspace_id: ws,
-      user_id: 'demo-user',
-      number: 'PR-2026-013',
-      date: '2026-11-28',
-      item_id: 'BRG-04',
-      item_name: 'Pestisida Organik 1 L',
-      unit: 'botol',
-      qty: 8,
-      ref_price: 115000,
-      need_date: '2026-12-02',
-      requester: 'Pak Agus',
-      approver: 'Rina Kartika (Kepala Operasional)',
-      note: 'Pengendalian hama',
-      approval_status: 'approved',
-      approval_note: null,
-      approved_at: '2026-11-28T10:00:00.000Z',
-      reason_non_cheapest: null,
-      voided_at: null,
-      void_reason: null,
-      created_at: '2026-11-28T08:00:00.000Z',
-      updated_at: '2026-11-28T10:00:00.000Z',
-    },
+    // 1. Perlu penawaran (Tab 1)
+    mkPr(
+      'PR-DEMO-01',
+      `PR-${yyyy}-011`,
+      dPr1,
+      'BRG-03',
+      15,
+      'Pak Agus',
+      'Budi Santoso (Direktur)',
+      'Persiapan tanam lahan Ngasem Kediri',
+      'pending',
+    ),
+    // 2. Menunggu persetujuan (Tab 2)
+    mkPr(
+      'PR-DEMO-02',
+      `PR-${yyyy}-010`,
+      dPr2,
+      'BRG-02',
+      12,
+      'Rina Kartika',
+      'Budi Santoso (Direktur)',
+      'Pemupukan susulan Blok Timur Kediri',
+      'pending',
+    ),
+    // 3. Ditolak (Tab 2 Bermasalah)
+    mkPr(
+      'PR-DEMO-03',
+      `PR-${yyyy}-009`,
+      dPr3,
+      'BRG-06',
+      20,
+      'Pak Agus',
+      'Budi Santoso (Direktur)',
+      'Cadangan alat panen gudang Pare',
+      'rejected',
+      { approval_note: 'Stok cangkul di gudang Kediri masih mencukupi' },
+    ),
+    // 4. Disetujui, perlu PO (Tab 3 Perlu tindakan)
+    mkPr(
+      'PR-DEMO-04',
+      `PR-${yyyy}-008`,
+      dPr4,
+      'BRG-05',
+      3,
+      'Rina Kartika',
+      'Budi Santoso (Direktur)',
+      'Pengadaan sprayer tambahan tim lapangan',
+      'approved',
+    ),
+    // 5. PO Batal
+    mkPr(
+      'PR-DEMO-05',
+      `PR-${yyyy}-007`,
+      dPrFromPo(dPo1),
+      'BRG-01',
+      5,
+      'Pak Agus',
+      'Rina Kartika (Operasional)',
+      'Tambahan urea mendadak',
+      'approved',
+      {
+        voided_at: voidTs,
+        void_reason: 'Dibatalkan bersama PO karena digabung pengiriman berikutnya',
+      },
+    ),
+    // 6. Perlu diterima (Tab 4 Perlu tindakan)
+    mkPr(
+      'PR-DEMO-06',
+      `PR-${yyyy}-006`,
+      dPrFromPo(dPo2),
+      'BRG-06',
+      10,
+      'Pak Agus',
+      'Budi Santoso (Direktur)',
+      'Pengadaan cangkul kelompok kerja',
+      'approved',
+    ),
+    // 7. Terima sebagian + ada barang ditolak (Tab 4 Perlu tindakan)
+    mkPr(
+      'PR-DEMO-07',
+      `PR-${yyyy}-005`,
+      dPrFromPo(dPo3),
+      'BRG-02',
+      10,
+      'Pak Agus',
+      'Budi Santoso (Direktur)',
+      'Isi ulang stok Phonska gudang Pare',
+      'approved',
+    ),
+    // 8. Perlu tagihan (Tab 5 Perlu tindakan)
+    mkPr(
+      'PR-DEMO-08',
+      `PR-${yyyy}-004`,
+      dPrFromPo(dPo4),
+      'BRG-03',
+      10,
+      'Rina Kartika',
+      'Budi Santoso (Direktur)',
+      'Bibit padi untuk lahan Kunjang Kediri',
+      'approved',
+    ),
+    // 9. Tagihan selisih (Tab 5 Bermasalah)
+    mkPr(
+      'PR-DEMO-09',
+      `PR-${yyyy}-003`,
+      dPrFromPo(dPo5),
+      'BRG-04',
+      8,
+      'Pak Agus',
+      'Rina Kartika (Operasional)',
+      'Pengendalian hama area Kediri',
+      'approved',
+    ),
+    // 10. Siap dibayar (Tab 6 Perlu tindakan)
+    mkPr(
+      'PR-DEMO-10',
+      `PR-${yyyy}-002`,
+      dPrFromPo(dPo6),
+      'BRG-05',
+      4,
+      'Rina Kartika',
+      'Budi Santoso (Direktur)',
+      'Penggantian sprayer tim semprot',
+      'approved',
+    ),
+    // 11. Lunas + tutup sisa + barang ditolak (Tab 6 Selesai)
+    mkPr(
+      'PR-DEMO-11',
+      `PR-${yyyy}-001`,
+      dPrFromPo(dPo7),
+      'BRG-01',
+      10,
+      'Pak Agus',
+      'Budi Santoso (Direktur)',
+      'Pemupukan utama lahan Ngasem',
+      'approved',
+    ),
   ]
 
   const mkQ = (
@@ -770,7 +1018,7 @@ function initialDemoProcurement(): DemoProcurementState {
     is_chosen: boolean,
   ): Quote => ({
     id,
-    workspace_id: ws,
+    workspace_id: DEMO_BUSINESS_WS_ID,
     pr_id,
     vendor_id,
     vendor_name,
@@ -782,185 +1030,299 @@ function initialDemoProcurement(): DemoProcurementState {
     is_modified: false,
     is_chosen,
     is_active: true,
-    created_at: ts,
-    updated_at: ts,
+    created_at: curTs,
+    updated_at: curTs,
   })
 
   const quotes: Quote[] = [
-    mkQ('Q-14-1', 'PR-2026-014', 'V-01', 'CV Agro Mandiri Nusantara', 285000, 0, 2, 'Net 14', '2026-12-01', true),
-    mkQ('Q-14-2', 'PR-2026-014', 'V-02', 'Toko Pupuk Subur Jaya', 295000, 50000, 3, 'Net 7', '2026-12-01', false),
-    mkQ('Q-14-3', 'PR-2026-014', 'V-03', 'PT Tani Lestari Makmur', 310000, 0, 4, 'Net 30', '2026-11-28', false),
-    mkQ('Q-15-1', 'PR-2026-015', 'V-04', 'UD Benih Sejahtera', 520000, 0, 2, 'Net 7', '2026-12-04', true),
-    mkQ('Q-15-2', 'PR-2026-015', 'V-03', 'PT Tani Lestari Makmur', 545000, 25000, 5, 'Net 30', '2026-12-01', false),
-    mkQ('Q-13-1', 'PR-2026-013', 'V-02', 'Toko Pupuk Subur Jaya', 110000, 0, 2, 'Net 7', '2026-11-27', true),
-    mkQ('Q-13-2', 'PR-2026-013', 'V-01', 'CV Agro Mandiri Nusantara', 115000, 0, 3, 'Net 14', '2026-11-25', false),
+    // PR-DEMO-02 (Menunggu persetujuan)
+    mkQ('Q-02-1', 'PR-DEMO-02', 'V-01', 'PT Agro Mandiri Kediri', 335000, 0, 2, 'Net 14', vpDate2, true),
+    mkQ('Q-02-2', 'PR-DEMO-02', 'V-02', 'Toko Pupuk Subur Nganjuk', 340000, 0, 3, 'Net 7', vpDate1, false),
+    // PR-DEMO-03 (Ditolak)
+    mkQ('Q-03-1', 'PR-DEMO-03', 'V-03', 'PT Tani Lestari Tulungagung', 80000, 0, 3, 'Net 30', vpDate2, true),
+    mkQ('Q-03-2', 'PR-DEMO-03', 'V-04', 'UD Benih Sejahtera Jombang', 85000, 0, 2, 'Net 7', vpDate1, false),
+    // PR-DEMO-04 (Perlu PO)
+    mkQ('Q-04-1', 'PR-DEMO-04', 'V-04', 'UD Benih Sejahtera Jombang', 520000, 0, 2, 'Net 7', vpDate2, true),
+    mkQ('Q-04-2', 'PR-DEMO-04', 'V-03', 'PT Tani Lestari Tulungagung', 545000, 25000, 5, 'Net 30', vpDate1, false),
+    // PR-DEMO-05 (PO Batal)
+    mkQ('Q-05-1', 'PR-DEMO-05', 'V-02', 'Toko Pupuk Subur Nganjuk', 295000, 50000, 3, 'Net 7', vpDate1, true),
+    // PR-DEMO-06 (Perlu diterima)
+    mkQ('Q-06-1', 'PR-DEMO-06', 'V-03', 'PT Tani Lestari Tulungagung', 80000, 0, 3, 'Net 30', vpDate2, true),
+    mkQ('Q-06-2', 'PR-DEMO-06', 'V-02', 'Toko Pupuk Subur Nganjuk', 84000, 10000, 2, 'Net 7', vpDate1, false),
+    // PR-DEMO-07 (Terima sebagian)
+    mkQ('Q-07-1', 'PR-DEMO-07', 'V-01', 'PT Agro Mandiri Kediri', 335000, 0, 2, 'Net 14', vpDate2, true),
+    mkQ('Q-07-2', 'PR-DEMO-07', 'V-02', 'Toko Pupuk Subur Nganjuk', 340000, 0, 3, 'Net 7', vpDate1, false),
+    // PR-DEMO-08 (Perlu tagihan)
+    mkQ('Q-08-1', 'PR-DEMO-08', 'V-04', 'UD Benih Sejahtera Jombang', 70000, 20000, 3, 'Net 7', vpDate2, true),
+    mkQ('Q-08-2', 'PR-DEMO-08', 'V-01', 'PT Agro Mandiri Kediri', 72000, 15000, 2, 'Net 14', vpDate2, false),
+    // PR-DEMO-09 (Tagihan selisih)
+    mkQ('Q-09-1', 'PR-DEMO-09', 'V-02', 'Toko Pupuk Subur Nganjuk', 110000, 0, 2, 'Net 7', vpDate2, true),
+    mkQ('Q-09-2', 'PR-DEMO-09', 'V-01', 'PT Agro Mandiri Kediri', 115000, 0, 3, 'Net 14', vpDate1, false),
+    // PR-DEMO-10 (Siap dibayar)
+    mkQ('Q-10-1', 'PR-DEMO-10', 'V-04', 'UD Benih Sejahtera Jombang', 520000, 0, 2, 'Net 7', vpDate2, true),
+    mkQ('Q-10-2', 'PR-DEMO-10', 'V-03', 'PT Tani Lestari Tulungagung', 545000, 25000, 5, 'Net 30', vpDate1, false),
+    // PR-DEMO-11 (Lunas)
+    mkQ('Q-11-1', 'PR-DEMO-11', 'V-01', 'PT Agro Mandiri Kediri', 285000, 0, 2, 'Net 14', vpDate2, true),
+    mkQ('Q-11-2', 'PR-DEMO-11', 'V-02', 'Toko Pupuk Subur Nganjuk', 295000, 50000, 3, 'Net 7', vpDate1, false),
   ]
 
+  const mkPo = (
+    id: string,
+    number: string,
+    pr_id: string,
+    quote_id: string,
+    vendor_id: string,
+    vendor_name: string,
+    item_id: string,
+    qty_ordered: number,
+    unit_price: number,
+    shipping: number,
+    payment_term: string,
+    date: string,
+    receive_terms: string,
+    opts?: {
+      closed_short?: boolean
+      close_reason?: string | null
+      closed_at?: string | null
+      voided_at?: string | null
+      void_reason?: string | null
+    },
+  ): PurchaseOrder => {
+    const it = itemMap.get(item_id)!
+    return {
+      id,
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      user_id: 'demo-user',
+      number,
+      pr_id,
+      quote_id,
+      vendor_id,
+      vendor_name,
+      item_id: it.id,
+      item_name: it.name,
+      unit: it.unit,
+      qty_ordered,
+      unit_price,
+      shipping,
+      total_amount: calcQuoteTotal(qty_ordered, unit_price, shipping),
+      payment_term,
+      date,
+      eta_date: shiftDateISO(date, 3),
+      ship_to: bizShipTo,
+      receive_terms,
+      closed_short: opts?.closed_short ?? false,
+      close_reason: opts?.close_reason ?? null,
+      closed_at: opts?.closed_at ?? null,
+      voided_at: opts?.voided_at ?? null,
+      void_reason: opts?.void_reason ?? null,
+      created_at: `${date}T08:00:00.000Z`,
+      updated_at: `${date}T08:00:00.000Z`,
+    }
+  }
+
   const pos: PurchaseOrder[] = [
-    {
-      id: 'PO-2026-015',
-      workspace_id: ws,
-      user_id: 'demo-user',
-      number: 'PO-2026-015',
-      pr_id: 'PR-2026-015',
-      quote_id: 'Q-15-1',
-      vendor_id: 'V-04',
-      vendor_name: 'UD Benih Sejahtera',
-      item_id: 'BRG-05',
-      item_name: 'Sprayer Elektrik 16 L',
-      unit: 'unit',
-      qty_ordered: 4,
-      unit_price: 520000,
-      shipping: 0,
-      total_amount: 2080000,
-      payment_term: 'Net 7',
-      date: '2026-12-06',
-      eta_date: '2026-12-09',
-      ship_to: 'Gudang Utama CV Tani Makmur, Jl. Raya Persawahan No. 18, Subang',
-      receive_terms: 'Uji nyala pompa & baterai saat serah terima',
-      closed_short: false,
-      close_reason: null,
-      closed_at: null,
-      voided_at: null,
-      void_reason: null,
-      created_at: '2026-12-06T08:00:00.000Z',
-      updated_at: '2026-12-06T08:00:00.000Z',
-    },
-    {
-      id: 'PO-2026-014',
-      workspace_id: ws,
-      user_id: 'demo-user',
-      number: 'PO-2026-014',
-      pr_id: 'PR-2026-014',
-      quote_id: 'Q-14-1',
-      vendor_id: 'V-01',
-      vendor_name: 'CV Agro Mandiri Nusantara',
-      item_id: 'BRG-01',
-      item_name: 'Pupuk Urea 50 kg',
-      unit: 'sak',
-      qty_ordered: 10,
-      unit_price: 285000,
-      shipping: 0,
-      total_amount: 2850000,
-      payment_term: 'Net 14',
-      date: '2026-12-05',
-      eta_date: '2026-12-08',
-      ship_to: 'Gudang Utama CV Tani Makmur, Jl. Raya Persawahan No. 18, Subang',
-      receive_terms: 'Periksa keutuhan karung saat bongkar; kemasan rusak dikembalikan',
-      closed_short: true,
-      close_reason: '1 sak robek dikembalikan dan tidak dikirim ulang',
-      closed_at: '2026-12-08T10:00:00.000Z',
-      voided_at: null,
-      void_reason: null,
-      created_at: '2026-12-05T08:00:00.000Z',
-      updated_at: '2026-12-05T08:00:00.000Z',
-    },
-    {
-      id: 'PO-2026-013',
-      workspace_id: ws,
-      user_id: 'demo-user',
-      number: 'PO-2026-013',
-      pr_id: 'PR-2026-013',
-      quote_id: 'Q-13-1',
-      vendor_id: 'V-02',
-      vendor_name: 'Toko Pupuk Subur Jaya',
-      item_id: 'BRG-04',
-      item_name: 'Pestisida Organik 1 L',
-      unit: 'botol',
-      qty_ordered: 8,
-      unit_price: 110000,
-      shipping: 0,
-      total_amount: 880000,
-      payment_term: 'Net 7',
-      date: '2026-11-29',
-      eta_date: '2026-12-02',
-      ship_to: 'Gudang Utama CV Tani Makmur, Jl. Raya Persawahan No. 18, Subang',
-      receive_terms: 'Segel tutup botol harus utuh',
-      closed_short: false,
-      close_reason: null,
-      closed_at: null,
-      voided_at: null,
-      void_reason: null,
-      created_at: '2026-11-29T08:00:00.000Z',
-      updated_at: '2026-11-29T08:00:00.000Z',
-    },
+    mkPo(
+      'PO-DEMO-07',
+      `PO-${yyyy}-007`,
+      'PR-DEMO-11',
+      'Q-11-1',
+      'V-01',
+      'PT Agro Mandiri Kediri',
+      'BRG-01',
+      10,
+      285000,
+      0,
+      'Net 14',
+      dPo7,
+      'Periksa keutuhan karung saat bongkar; kemasan rusak dikembalikan',
+      {
+        closed_short: true,
+        close_reason: '1 sak robek dikembalikan dan tidak dikirim ulang',
+        closed_at: `${dGrn7}T12:00:00.000Z`,
+      },
+    ),
+    mkPo(
+      'PO-DEMO-06',
+      `PO-${yyyy}-006`,
+      'PR-DEMO-10',
+      'Q-10-1',
+      'V-04',
+      'UD Benih Sejahtera Jombang',
+      'BRG-05',
+      4,
+      520000,
+      0,
+      'Net 7',
+      dPo6,
+      'Uji nyala pompa & baterai saat serah terima',
+    ),
+    mkPo(
+      'PO-DEMO-05',
+      `PO-${yyyy}-005`,
+      'PR-DEMO-09',
+      'Q-09-1',
+      'V-02',
+      'Toko Pupuk Subur Nganjuk',
+      'BRG-04',
+      8,
+      110000,
+      0,
+      'Net 7',
+      dPo5,
+      'Segel tutup botol harus utuh',
+    ),
+    mkPo(
+      'PO-DEMO-04',
+      `PO-${yyyy}-004`,
+      'PR-DEMO-08',
+      'Q-08-1',
+      'V-04',
+      'UD Benih Sejahtera Jombang',
+      'BRG-03',
+      10,
+      70000,
+      20000,
+      'Net 7',
+      dPo4,
+      'Kemasan benih berlabel utuh dan tidak lembap',
+    ),
+    mkPo(
+      'PO-DEMO-03',
+      `PO-${yyyy}-003`,
+      'PR-DEMO-07',
+      'Q-07-1',
+      'V-01',
+      'PT Agro Mandiri Kediri',
+      'BRG-02',
+      10,
+      335000,
+      0,
+      'Net 14',
+      dPo3,
+      'Karung tidak basah dan segel jahitan pabrik',
+    ),
+    mkPo(
+      'PO-DEMO-02',
+      `PO-${yyyy}-002`,
+      'PR-DEMO-06',
+      'Q-06-1',
+      'V-03',
+      'PT Tani Lestari Tulungagung',
+      'BRG-06',
+      10,
+      80000,
+      0,
+      'Net 30',
+      dPo2,
+      'Gagang kayu tidak retak dan mata cangkul kokoh',
+    ),
+    mkPo(
+      'PO-DEMO-01',
+      `PO-${yyyy}-001`,
+      'PR-DEMO-05',
+      'Q-05-1',
+      'V-02',
+      'Toko Pupuk Subur Nganjuk',
+      'BRG-01',
+      5,
+      295000,
+      50000,
+      'Net 7',
+      dPo1,
+      'Pengiriman langsung ke gudang Ngasem Kediri',
+      {
+        voided_at: voidTs,
+        void_reason: 'Digabung dengan jadwal pengiriman pekan berikutnya',
+      },
+    ),
   ]
 
   const grns: GoodsReceipt[] = [
     {
-      id: 'GRN-2026-015',
-      workspace_id: ws,
+      id: 'GRN-DEMO-05',
+      workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
-      number: 'GRN-2026-015',
-      po_id: 'PO-2026-015',
-      date: '2026-12-08',
-      qty_received: 4,
-      qty_rejected: 0,
-      note: 'Lengkap normal',
-      voided_at: null,
-      void_reason: null,
-      created_at: '2026-12-08T09:00:00.000Z',
-      updated_at: '2026-12-08T09:00:00.000Z',
-    },
-    {
-      id: 'GRN-2026-014',
-      workspace_id: ws,
-      user_id: 'demo-user',
-      number: 'GRN-2026-014',
-      po_id: 'PO-2026-014',
-      date: '2026-12-07',
+      number: `GRN-${yyyy}-005`,
+      po_id: 'PO-DEMO-07',
+      date: dGrn7,
       qty_received: 9,
       qty_rejected: 1,
       note: '1 sak robek dikembalikan',
       voided_at: null,
       void_reason: null,
-      created_at: '2026-12-07T09:00:00.000Z',
-      updated_at: '2026-12-07T09:00:00.000Z',
+      created_at: `${dGrn7}T09:00:00.000Z`,
+      updated_at: `${dGrn7}T09:00:00.000Z`,
     },
     {
-      id: 'GRN-2026-013',
-      workspace_id: ws,
+      id: 'GRN-DEMO-04',
+      workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
-      number: 'GRN-2026-013',
-      po_id: 'PO-2026-013',
-      date: '2026-12-01',
+      number: `GRN-${yyyy}-004`,
+      po_id: 'PO-DEMO-06',
+      date: dGrn6,
+      qty_received: 4,
+      qty_rejected: 0,
+      note: 'Lengkap normal',
+      voided_at: null,
+      void_reason: null,
+      created_at: `${dGrn6}T09:00:00.000Z`,
+      updated_at: `${dGrn6}T09:00:00.000Z`,
+    },
+    {
+      id: 'GRN-DEMO-03',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      user_id: 'demo-user',
+      number: `GRN-${yyyy}-003`,
+      po_id: 'PO-DEMO-05',
+      date: dGrn5,
       qty_received: 8,
       qty_rejected: 0,
       note: 'Segel utuh',
       voided_at: null,
       void_reason: null,
-      created_at: '2026-12-01T09:00:00.000Z',
-      updated_at: '2026-12-01T09:00:00.000Z',
+      created_at: `${dGrn5}T09:00:00.000Z`,
+      updated_at: `${dGrn5}T09:00:00.000Z`,
+    },
+    {
+      id: 'GRN-DEMO-02',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      user_id: 'demo-user',
+      number: `GRN-${yyyy}-002`,
+      po_id: 'PO-DEMO-04',
+      date: dGrn4,
+      qty_received: 10,
+      qty_rejected: 0,
+      note: 'Benih diterima lengkap',
+      voided_at: null,
+      void_reason: null,
+      created_at: `${dGrn4}T09:00:00.000Z`,
+      updated_at: `${dGrn4}T09:00:00.000Z`,
+    },
+    {
+      id: 'GRN-DEMO-01',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      user_id: 'demo-user',
+      number: `GRN-${yyyy}-001`,
+      po_id: 'PO-DEMO-03',
+      date: dGrn3,
+      qty_received: 6,
+      qty_rejected: 2,
+      note: '6 sak baik, 2 sak basah dikembalikan (sisa menunggu kirim ulang)',
+      voided_at: null,
+      void_reason: null,
+      created_at: `${dGrn3}T09:00:00.000Z`,
+      updated_at: `${dGrn3}T09:00:00.000Z`,
     },
   ]
 
   const vendorInvoices: VendorInvoice[] = [
     {
-      id: 'VINV-2026-015',
-      workspace_id: ws,
+      id: 'VINV-DEMO-07',
+      workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
-      po_id: 'PO-2026-015',
-      invoice_number: 'INV-BS/26/12/041',
-      date: '2026-12-10',
-      qty_billed: 4,
-      unit_price: 520000,
-      shipping: 0,
-      total_amount: 2080000,
-      resolution: 'none',
-      resolution_reason: null,
-      resolved_at: null,
-      voided_at: null,
-      void_reason: null,
-      created_at: '2026-12-10T09:00:00.000Z',
-      updated_at: '2026-12-10T09:00:00.000Z',
-    },
-    {
-      id: 'VINV-2026-014',
-      workspace_id: ws,
-      user_id: 'demo-user',
-      po_id: 'PO-2026-014',
-      invoice_number: 'INV-AMN/26/12/088',
-      date: '2026-12-09',
+      po_id: 'PO-DEMO-07',
+      invoice_number: `INV-AMK/${yyyy}/014`,
+      date: dVinv7,
       qty_billed: 9,
       unit_price: 285000,
       shipping: 0,
@@ -970,16 +1332,35 @@ function initialDemoProcurement(): DemoProcurementState {
       resolved_at: null,
       voided_at: null,
       void_reason: null,
-      created_at: '2026-12-09T09:00:00.000Z',
-      updated_at: '2026-12-09T09:00:00.000Z',
+      created_at: `${dVinv7}T09:00:00.000Z`,
+      updated_at: `${dVinv7}T09:00:00.000Z`,
     },
     {
-      id: 'VINV-2026-013',
-      workspace_id: ws,
+      id: 'VINV-DEMO-06',
+      workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
-      po_id: 'PO-2026-013',
-      invoice_number: 'INV-SJ/26/12/019',
-      date: '2026-12-03',
+      po_id: 'PO-DEMO-06',
+      invoice_number: `INV-BSJ/${yyyy}/041`,
+      date: dVinv6,
+      qty_billed: 4,
+      unit_price: 520000,
+      shipping: 0,
+      total_amount: 2080000,
+      resolution: 'none',
+      resolution_reason: null,
+      resolved_at: null,
+      voided_at: null,
+      void_reason: null,
+      created_at: `${dVinv6}T09:00:00.000Z`,
+      updated_at: `${dVinv6}T09:00:00.000Z`,
+    },
+    {
+      id: 'VINV-DEMO-05',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      user_id: 'demo-user',
+      po_id: 'PO-DEMO-05',
+      invoice_number: `INV-PSN/${yyyy}/019`,
+      date: dVinv5,
       qty_billed: 8,
       unit_price: 115000,
       shipping: 0,
@@ -989,97 +1370,501 @@ function initialDemoProcurement(): DemoProcurementState {
       resolved_at: null,
       voided_at: null,
       void_reason: null,
-      created_at: '2026-12-03T09:00:00.000Z',
-      updated_at: '2026-12-03T09:00:00.000Z',
+      created_at: `${dVinv5}T09:00:00.000Z`,
+      updated_at: `${dVinv5}T09:00:00.000Z`,
     },
   ]
 
   const vendorPayments: VendorPayment[] = [
     {
-      id: 'PAY-2026-014',
-      workspace_id: ws,
+      id: 'PAY-DEMO-07',
+      workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
-      number: 'PAY-2026-014',
-      po_id: 'PO-2026-014',
-      vendor_invoice_id: 'VINV-2026-014',
-      transaction_id: 'btx-2',
-      date: '2026-12-10',
+      number: `PAY-${yyyy}-001`,
+      po_id: 'PO-DEMO-07',
+      vendor_invoice_id: 'VINV-DEMO-07',
+      transaction_id: 'btx-pay-1',
+      date: dPay7,
       amount: 2565000,
       payment_method: 'transfer',
-      note: null,
+      note: 'Pelunasan 9 sak Pupuk Urea Kediri',
       voided_at: null,
       void_reason: null,
-      created_at: '2026-12-10T10:00:00.000Z',
-      updated_at: '2026-12-10T10:00:00.000Z',
+      created_at: `${dPay7}T10:00:00.000Z`,
+      updated_at: `${dPay7}T10:00:00.000Z`,
     },
   ]
 
+  // Pagu kategori: Pupuk & Bibit sengaja terlampaui (pemakaian 6.635.000 > pagu 6.000.000)
   const budgets: ProcurementBudget[] = [
     {
       id: 'BUD-1',
-      workspace_id: ws,
+      workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
       category_name: 'Pupuk & Bibit',
       budget_amount: 6000000,
-      created_at: ts,
-      updated_at: ts,
+      created_at: curTs,
+      updated_at: curTs,
     },
     {
       id: 'BUD-2',
-      workspace_id: ws,
+      workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
       category_name: 'Alat Pertanian',
-      budget_amount: 3000000,
-      created_at: ts,
-      updated_at: ts,
+      budget_amount: 4000000,
+      created_at: curTs,
+      updated_at: curTs,
     },
     {
       id: 'BUD-3',
-      workspace_id: ws,
+      workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
       category_name: 'Pestisida & Obat',
       budget_amount: 1500000,
-      created_at: ts,
-      updated_at: ts,
+      created_at: curTs,
+      updated_at: curTs,
     },
   ]
 
+  // ---------- Builder Mutasi & Riwayat Stok Kronologis (Konsisten 100%) ----------
+  const stockLedger: StockLedgerEntry[] = []
+  const stockMovements: StockMovement[] = []
+  const runningStock = new Map<string, number>(items.map((it) => [it.id, 0]))
+  const ledgerBaseMs = new Date(`${monthDate(ref, 1, 1)}T08:00:00.000Z`).getTime()
+  let stockSeq = 1
+  let outSeq = 1
+  let opnSeq = 1
+
+  const nextStockTs = () => new Date(ledgerBaseMs + stockSeq * 60_000).toISOString()
+
+  const recordLedger = (
+    itemId: string,
+    date: string,
+    delta: number,
+    ref_type: string,
+    ref_code: string,
+    note: string,
+  ) => {
+    const before = runningStock.get(itemId) ?? 0
+    const after = Math.round((before + delta) * 100) / 100
+    runningStock.set(itemId, after)
+    const idx = stockSeq++
+    stockLedger.push({
+      id: `STK-${idx}`,
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      item_id: itemId,
+      date,
+      delta,
+      stock_before: before,
+      stock_after: after,
+      ref_type,
+      ref_code,
+      note,
+      created_at: nextStockTs(),
+    })
+    return { before, after }
+  }
+
+  const recordOut = (
+    itemId: string,
+    date: string,
+    qty: number,
+    reason_code: StockOutReason,
+    note: string,
+    voidReason?: string,
+  ) => {
+    const num = `OUT-${yyyy}-${String(outSeq++).padStart(3, '0')}`
+    const ts = nextStockTs()
+    const label = formatStockOutReason(reason_code)
+    const { before, after } = recordLedger(
+      itemId,
+      date,
+      -qty,
+      'stock_out',
+      num,
+      `${label}: ${note}`,
+    )
+    const mov: StockMovement = {
+      id: `MOV-${num}`,
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      user_id: 'demo-user',
+      number: num,
+      item_id: itemId,
+      movement_type: 'out',
+      reason_code,
+      date,
+      qty,
+      delta: -qty,
+      stock_before: before,
+      stock_after: after,
+      note,
+      voided_at: voidReason ? voidTs : null,
+      void_reason: voidReason ?? null,
+      created_at: ts,
+      updated_at: voidReason ? voidTs : ts,
+    }
+    stockMovements.unshift(mov)
+    if (voidReason) {
+      recordLedger(
+        itemId,
+        date,
+        qty,
+        'stock_out_void',
+        num,
+        `Batal ${num}: ${voidReason}`,
+      )
+    }
+  }
+
+  const recordOpname = (
+    itemId: string,
+    date: string,
+    physicalStock: number,
+    note: string,
+  ) => {
+    const it = itemMap.get(itemId)!
+    const num = `OPN-${yyyy}-${String(opnSeq++).padStart(3, '0')}`
+    const ts = nextStockTs()
+    const current = runningStock.get(itemId) ?? 0
+    const delta = Math.round((physicalStock - current) * 100) / 100
+    const { before, after } = recordLedger(
+      itemId,
+      date,
+      delta,
+      'stock_opname',
+      num,
+      `Stok opname (fisik ${physicalStock} ${it.unit}): ${note}`,
+    )
+    stockMovements.unshift({
+      id: `MOV-${num}`,
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      user_id: 'demo-user',
+      number: num,
+      item_id: itemId,
+      movement_type: 'opname',
+      reason_code: null,
+      date,
+      qty: physicalStock,
+      delta,
+      stock_before: before,
+      stock_after: after,
+      note,
+      voided_at: null,
+      void_reason: null,
+      created_at: ts,
+      updated_at: ts,
+    })
+  }
+
+  const dOpening = monthDate(ref, 1, 1)
+  const dOpsStock = monthDate(ref, 0, 9)
+  const dOpname = monthDate(ref, 0, 10)
+
+  // 1) Stok awal semua barang
+  recordLedger('BRG-01', dOpening, 10, 'opening', 'STOK-AWAL', 'Stok awal gudang Kediri')
+  recordLedger('BRG-02', dOpening, 8, 'opening', 'STOK-AWAL', 'Stok awal gudang Kediri')
+  recordLedger('BRG-03', dOpening, 20, 'opening', 'STOK-AWAL', 'Stok awal gudang Kediri')
+  recordLedger('BRG-04', dOpening, 6, 'opening', 'STOK-AWAL', 'Stok awal gudang Kediri')
+  recordLedger('BRG-05', dOpening, 1, 'opening', 'STOK-AWAL', 'Stok awal gudang Kediri')
+  recordLedger('BRG-06', dOpening, 6, 'opening', 'STOK-AWAL', 'Stok awal gudang Kediri')
+  recordLedger('BRG-07', dOpening, 4, 'opening', 'STOK-AWAL', 'Stok awal barang lama')
+
+  // 2) Penerimaan (GRN) aktif
+  recordLedger('BRG-02', dGrn3, 6, 'grn', `GRN-${yyyy}-001`, `Penerimaan sebagian PO-${yyyy}-003`)
+  recordLedger('BRG-03', dGrn4, 10, 'grn', `GRN-${yyyy}-002`, `Penerimaan PO-${yyyy}-004`)
+  recordLedger('BRG-04', dGrn5, 8, 'grn', `GRN-${yyyy}-003`, `Penerimaan PO-${yyyy}-005`)
+  recordLedger('BRG-05', dGrn6, 4, 'grn', `GRN-${yyyy}-004`, `Penerimaan PO-${yyyy}-006`)
+  recordLedger('BRG-01', dGrn7, 9, 'grn', `GRN-${yyyy}-005`, `Penerimaan sebagian PO-${yyyy}-007`)
+
+  // 3) Barang keluar & pembatalan (tidak menghapus riwayat)
+  recordOut('BRG-01', dOpsStock, 4, 'usage', 'Pemupukan demplot Kec. Ngasem Kediri')
+  recordOut('BRG-02', dOpsStock, 5, 'sale', 'Penjualan langsung petani Pare')
+  recordOut('BRG-03', dOpsStock, 8, 'usage', 'Sebar benih blok sawah Kras Kediri')
+  recordOut('BRG-03', dOpsStock, 3, 'sale', 'Keluar salah catat barang', 'Salah pilih jenis benih')
+  recordOut('BRG-04', dOpsStock, 5, 'usage', 'Penyemprotan hama wereng Area Blitar')
+  recordOut('BRG-05', dOpsStock, 2, 'damaged', 'Pompa bocor saat pemakaian lapangan')
+  recordOut('BRG-07', monthDate(ref, 1, 18), 4, 'sale', 'Habiskan stok model lama sebelum arsip')
+
+  // 4) Stok opname (selisih negatif & selisih positif)
+  recordOpname('BRG-01', dOpname, 14, '1 sak tercecer saat muat truk Kediri')
+  recordOpname('BRG-04', dOpname, 8, '1 botol kemasan bocor di rak gudang')
+  recordOpname('BRG-06', dOpname, 8, 'Temuan 2 unit stok cadangan di gudang selatan')
+
+  // Sinkronkan stok akhir tiap barang ke ProcItem
+  for (const it of items) {
+    it.stock = runningStock.get(it.id) ?? 0
+  }
+
+  // ---------- Transaksi Buku Bisnis (12 bulan + sinkron Nota & Bayar PO) ----------
+  const businessTx: Transaction[] = []
+  let bHistSeq = 1
+  // 11 bulan sebelumnya (monthsAgo = 11..1) agar tiap bulan terisi pemasukan & pengeluaran
+  for (let m = 11; m >= 1; m--) {
+    const step = (11 - m) % 3
+    const incDate = monthDate(ref, m, 18)
+    const expDate = monthDate(ref, m, 22)
+    const srvDate = monthDate(ref, m, 12)
+    const opsDate = monthDate(ref, m, 8)
+    businessTx.push(
+      {
+        id: `btx-h${bHistSeq++}`,
+        user_id: 'demo-user',
+        workspace_id: DEMO_BUSINESS_WS_ID,
+        category_id: 'b-hasil',
+        type: 'income',
+        amount: 5400000 + step * 650000,
+        note: 'Penjualan hasil panen padi mitra Kediri',
+        date: incDate,
+        counterparty: 'Koperasi Agribisnis Brantas',
+        payment_method: 'transfer',
+        voided_at: null,
+        void_reason: null,
+        created_at: `${incDate}T10:00:00.000Z`,
+      },
+      {
+        id: `btx-h${bHistSeq++}`,
+        user_id: 'demo-user',
+        workspace_id: DEMO_BUSINESS_WS_ID,
+        category_id: 'b-jasa',
+        type: 'income',
+        amount: 1750000 + step * 250000,
+        note: 'Jasa olah lahan & panen wilayah Nganjuk - Kediri',
+        date: srvDate,
+        counterparty: 'Gapoktan Makmur Ngasem',
+        payment_method: 'transfer',
+        voided_at: null,
+        void_reason: null,
+        created_at: `${srvDate}T10:00:00.000Z`,
+      },
+      {
+        id: `btx-h${bHistSeq++}`,
+        user_id: 'demo-user',
+        workspace_id: DEMO_BUSINESS_WS_ID,
+        category_id: 'b-gaji',
+        type: 'expense',
+        amount: 3200000,
+        note: 'Gaji operator & tenaga gudang Kediri',
+        date: expDate,
+        counterparty: 'Karyawan Gudang Kediri',
+        payment_method: 'transfer',
+        voided_at: null,
+        void_reason: null,
+        created_at: `${expDate}T10:00:00.000Z`,
+      },
+      {
+        id: `btx-h${bHistSeq++}`,
+        user_id: 'demo-user',
+        workspace_id: DEMO_BUSINESS_WS_ID,
+        category_id: 'b-ops',
+        type: 'expense',
+        amount: 620000 + step * 90000,
+        note: 'Solar alat panen & angkut logistik Blitar - Kediri',
+        date: opsDate,
+        counterparty: 'SPBU Ngasem Kediri',
+        payment_method: 'cash',
+        voided_at: null,
+        void_reason: null,
+        created_at: `${opsDate}T10:00:00.000Z`,
+      },
+    )
+  }
+
+  // Bulan berjalan (monthsAgo = 0): transaksi operasional + pasangan Nota + pasangan Pembayaran PO
+  const curOpsDate = monthDate(ref, 0, 4)
+  const curGajiDate = monthDate(ref, 0, 2)
+  const curJasaDate = monthDate(ref, 0, 6)
+  const curPanenDate = monthDate(ref, 0, 11)
+
+  businessTx.push(
+    {
+      id: 'btx-cur-panen',
+      user_id: 'demo-user',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      category_id: 'b-hasil',
+      type: 'income',
+      amount: 2450000,
+      note: 'Penjualan gabah kering lahan Wates Kediri',
+      date: curPanenDate,
+      counterparty: 'Penggilingan Padi Jombang',
+      payment_method: 'transfer',
+      voided_at: null,
+      void_reason: null,
+      created_at: `${curPanenDate}T10:00:00.000Z`,
+    },
+    {
+      id: 'btx-pay-1',
+      user_id: 'demo-user',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      category_id: 'b-pupuk',
+      type: 'expense',
+      amount: 2565000,
+      note: `Pembayaran PO-${yyyy}-007 (9 sak Pupuk Urea 50 kg)`,
+      date: dPay7,
+      counterparty: 'PT Agro Mandiri Kediri',
+      payment_method: 'transfer',
+      voided_at: null,
+      void_reason: null,
+      created_at: `${dPay7}T10:00:00.000Z`,
+    },
+    {
+      id: 'btx-rec-void',
+      user_id: 'demo-user',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      category_id: 'b-sarana',
+      type: 'income',
+      amount: voidedRecTotal,
+      note: `Struk ${voidedRecNo} (UD Berkah Panen Tulungagung)`,
+      date: dVoidedRec,
+      counterparty: 'UD Berkah Panen Tulungagung',
+      payment_method: 'cash',
+      voided_at: voidTs,
+      void_reason: `Nota ${voidedRecNo} dibatalkan: Salah input nama pembeli`,
+      created_at: `${dVoidedRec}T09:30:00.000Z`,
+    },
+    {
+      id: 'btx-rec-cash',
+      user_id: 'demo-user',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      category_id: 'b-sarana',
+      type: 'income',
+      amount: cashChangeTotal,
+      note: `Struk ${cashChangeNo} (Pak Hendra (Ngasem, Kediri))`,
+      date: dCashChange,
+      counterparty: 'Pak Hendra (Ngasem, Kediri)',
+      payment_method: 'cash',
+      voided_at: null,
+      void_reason: null,
+      created_at: `${dCashChange}T10:00:00.000Z`,
+    },
+    {
+      id: 'btx-cur-jasa',
+      user_id: 'demo-user',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      category_id: 'b-jasa',
+      type: 'income',
+      amount: 1650000,
+      note: 'Jasa bajak sawah Kelompok Tani Sumber Agung Tulungagung',
+      date: curJasaDate,
+      counterparty: 'Kelompok Tani Sumber Agung',
+      payment_method: 'transfer',
+      voided_at: null,
+      void_reason: null,
+      created_at: `${curJasaDate}T10:00:00.000Z`,
+    },
+    {
+      id: 'btx-rec-qris',
+      user_id: 'demo-user',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      category_id: 'b-sarana',
+      type: 'income',
+      amount: qrisPaidTotal,
+      note: `Struk ${qrisPaidNo} (Pelanggan Umum Kediri)`,
+      date: dQrisPaid,
+      counterparty: 'Pelanggan Umum Kediri',
+      payment_method: 'qris',
+      voided_at: null,
+      void_reason: null,
+      created_at: `${dQrisPaid}T10:00:00.000Z`,
+    },
+    {
+      id: 'btx-cur-ops',
+      user_id: 'demo-user',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      category_id: 'b-ops',
+      type: 'expense',
+      amount: 480000,
+      note: 'Solar traktor & angkut hasil panen Ngasem',
+      date: curOpsDate,
+      counterparty: 'SPBU Ngasem Kediri',
+      payment_method: 'cash',
+      voided_at: null,
+      void_reason: null,
+      created_at: `${curOpsDate}T10:00:00.000Z`,
+    },
+    {
+      id: 'btx-rec-inv-paid',
+      user_id: 'demo-user',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      category_id: 'b-hasil',
+      type: 'income',
+      amount: invPaidTotal,
+      note: `Pelunasan ${invPaidNo} (Koperasi Agribisnis Brantas)`,
+      date: dInvPaid,
+      counterparty: 'Koperasi Agribisnis Brantas',
+      payment_method: 'transfer',
+      voided_at: null,
+      void_reason: null,
+      created_at: `${dInvPaid}T10:00:00.000Z`,
+    },
+    {
+      id: 'btx-cur-gaji',
+      user_id: 'demo-user',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      category_id: 'b-gaji',
+      type: 'expense',
+      amount: 3200000,
+      note: 'Upah tenaga harian & operator gudang Kediri',
+      date: curGajiDate,
+      counterparty: 'Karyawan Gudang Kediri',
+      payment_method: 'transfer',
+      voided_at: null,
+      void_reason: null,
+      created_at: `${curGajiDate}T10:00:00.000Z`,
+    },
+  )
+
+  const earliestKey = ymFromRef(ref, 11).key
+  const openings: Record<string, Record<string, number>> = {
+    [DEMO_PERSONAL_WS_ID]: { [earliestKey]: 4500000 },
+    [DEMO_BUSINESS_WS_ID]: { [earliestKey]: 18500000 },
+  }
+
   return {
-    vendors,
-    items,
-    vendorPrices,
-    stockLedger,
-    prs,
-    quotes,
-    pos,
-    grns,
-    vendorInvoices,
-    vendorPayments,
-    budgets,
+    workspaces,
+    categories,
+    transactions: [...personalTx, ...businessTx],
+    openings,
+    receipts,
+    procurement: {
+      vendors,
+      items,
+      vendorPrices,
+      stockLedger,
+      stockMovements,
+      prs,
+      quotes,
+      pos,
+      grns,
+      vendorInvoices,
+      vendorPayments,
+      budgets,
+    },
   }
 }
 
 // ---------- In-memory reactive store ----------
 type Listener = () => void
-let workspaces: Workspace[] = initialWorkspaces()
-let categories: Category[] = initialCategories()
-let transactions: Transaction[] = initialTransactions()
-let openings: Record<string, Record<string, number>> = initialOpenings()
-let receipts: Receipt[] = initialReceipts()
-let procurement: DemoProcurementState = initialDemoProcurement()
+let initialDataset: DemoDataset = buildDemoDataset()
+let workspaces: Workspace[] = initialDataset.workspaces
+let categories: Category[] = initialDataset.categories
+let transactions: Transaction[] = initialDataset.transactions
+let openings: Record<string, Record<string, number>> = initialDataset.openings
+let receipts: Receipt[] = initialDataset.receipts
+let procurement: DemoProcurementState = initialDataset.procurement
 const listeners = new Set<Listener>()
 
 function emit(): void {
   listeners.forEach((l) => l())
 }
 
-export function resetDemoStore(): void {
-  workspaces = initialWorkspaces()
-  categories = initialCategories()
-  transactions = initialTransactions()
-  openings = initialOpenings()
-  receipts = initialReceipts()
-  procurement = initialDemoProcurement()
+export function resetDemoStore(referenceDate?: string): void {
+  initialDataset = buildDemoDataset(referenceDate)
+  workspaces = initialDataset.workspaces
+  categories = initialDataset.categories
+  transactions = initialDataset.transactions
+  openings = initialDataset.openings
+  receipts = initialDataset.receipts
+  procurement = initialDataset.procurement
   emit()
 }
 
@@ -1133,7 +1918,7 @@ export function demoActivateBusiness(input: {
     return updated
   }
   const created: Workspace = {
-    ...initialWorkspaces()[1],
+    ...initialDataset.workspaces[1],
     id: uid(),
     name: input.name.trim() || 'Usaha Baru',
     business_type: input.business_type ?? null,
@@ -1566,6 +2351,7 @@ export function getDemoProcurement(workspaceId: string): DemoProcurementState {
       items: [],
       vendorPrices: [],
       stockLedger: [],
+      stockMovements: [],
       prs: [],
       quotes: [],
       pos: [],
@@ -1583,6 +2369,7 @@ export function getDemoProcurement(workspaceId: string): DemoProcurementState {
       history: [...vp.history],
     })),
     stockLedger: procurement.stockLedger.map((s) => ({ ...s })),
+    stockMovements: procurement.stockMovements.map((m) => ({ ...m })),
     prs: [...procurement.prs],
     quotes: [...procurement.quotes],
     pos: [...procurement.pos],
@@ -1763,6 +2550,10 @@ export function demoCreateItem(workspaceId: string, input: ProcItemInput): strin
   if (!Number.isFinite(stock) || stock < 0) {
     throw new Error('Stok awal tidak boleh negatif.')
   }
+  const minStock = Math.round((Number(input.min_stock ?? 0) || 0) * 100) / 100
+  if (!Number.isFinite(minStock) || minStock < 0) {
+    throw new Error('Stok minimum tidak boleh negatif.')
+  }
   const nowIso = new Date().toISOString()
   const id = uid()
   const created: ProcItem = {
@@ -1775,6 +2566,7 @@ export function demoCreateItem(workspaceId: string, input: ProcItemInput): strin
     unit: input.unit.trim() || 'unit',
     ref_price: refPrice,
     stock,
+    min_stock: minStock,
     archived_at: null,
     created_at: nowIso,
     updated_at: nowIso,
@@ -1818,6 +2610,14 @@ export function demoUpdateItem(
   if (!Number.isFinite(refPrice) || refPrice <= 0) {
     throw new Error('Harga acuan harus lebih dari 0.')
   }
+  let minStockParsed: number | undefined
+  if (input.min_stock !== undefined) {
+    const val = Math.round((Number(input.min_stock) || 0) * 100) / 100
+    if (!Number.isFinite(val) || val < 0) {
+      throw new Error('Stok minimum tidak boleh negatif.')
+    }
+    minStockParsed = val
+  }
   const nowIso = new Date().toISOString()
   procurement = {
     ...procurement,
@@ -1830,10 +2630,237 @@ export function demoUpdateItem(
             expense_category_id: input.expense_category_id ?? null,
             unit: input.unit.trim() || 'unit',
             ref_price: refPrice,
+            min_stock: minStockParsed ?? it.min_stock,
             updated_at: nowIso,
           }
         : it,
     ),
+  }
+  emit()
+}
+
+export function demoSetItemMinStock(itemId: string, minStock: number): void {
+  const item = procurement.items.find((it) => it.id === itemId)
+  if (!item) throw new Error('Barang tidak ditemukan.')
+  const minVal = Math.round((Number(minStock) || 0) * 100) / 100
+  if (!Number.isFinite(minVal) || minVal < 0) {
+    throw new Error('Stok minimum tidak boleh negatif.')
+  }
+  const nowIso = new Date().toISOString()
+  procurement = {
+    ...procurement,
+    items: procurement.items.map((it) =>
+      it.id === itemId ? { ...it, min_stock: minVal, updated_at: nowIso } : it,
+    ),
+  }
+  emit()
+}
+
+export function demoCreateStockOut(
+  workspaceId: string,
+  input: StockOutInput,
+): string {
+  const ws = workspaces.find((w) => w.id === workspaceId)
+  if (!ws || ws.kind !== 'business') {
+    throw new Error('Barang keluar hanya berlaku di buku Bisnis.')
+  }
+  const item = procurement.items.find(
+    (it) => it.id === input.item_id && it.workspace_id === workspaceId,
+  )
+  const check = validateStockOutInput(item ?? null, input)
+  if (!check.valid || !item) {
+    throw new Error(check.error ?? 'Data barang keluar tidak valid.')
+  }
+
+  const qty = Math.round(Number(input.qty) * 100) / 100
+  const cleanDate = input.date.trim()
+  const cleanNote = input.note?.trim() || null
+  const reasonLabel = formatStockOutReason(input.reason_code)
+  const ledgerNote = cleanNote ? `${reasonLabel}: ${cleanNote}` : reasonLabel
+  const before = Number(item.stock)
+  const after = check.stockAfter
+  const number = nextDemoProcNumber(
+    procurement.stockMovements.map((m) => m.number),
+    'OUT',
+    cleanDate,
+  )
+  const nowIso = new Date().toISOString()
+  const movId = uid()
+
+  const mov: StockMovement = {
+    id: movId,
+    workspace_id: workspaceId,
+    user_id: 'demo-user',
+    number,
+    item_id: item.id,
+    movement_type: 'out',
+    reason_code: input.reason_code,
+    date: cleanDate,
+    qty,
+    delta: -qty,
+    stock_before: before,
+    stock_after: after,
+    note: cleanNote,
+    voided_at: null,
+    void_reason: null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  }
+
+  const ledgerEntry: StockLedgerEntry = {
+    id: uid(),
+    workspace_id: workspaceId,
+    item_id: item.id,
+    date: cleanDate,
+    delta: -qty,
+    stock_before: before,
+    stock_after: after,
+    ref_type: 'stock_out',
+    ref_code: number,
+    note: ledgerNote,
+    created_at: nowIso,
+  }
+
+  procurement = {
+    ...procurement,
+    items: procurement.items.map((it) =>
+      it.id === item.id ? { ...it, stock: after, updated_at: nowIso } : it,
+    ),
+    stockMovements: [mov, ...procurement.stockMovements],
+    stockLedger: [...procurement.stockLedger, ledgerEntry],
+  }
+  emit()
+  return movId
+}
+
+export function demoCreateStockOpname(
+  workspaceId: string,
+  input: StockOpnameInput,
+): string {
+  const ws = workspaces.find((w) => w.id === workspaceId)
+  if (!ws || ws.kind !== 'business') {
+    throw new Error('Stok opname hanya berlaku di buku Bisnis.')
+  }
+  const item = procurement.items.find(
+    (it) => it.id === input.item_id && it.workspace_id === workspaceId,
+  )
+  const check = validateStockOpnameInput(item ?? null, {
+    date: input.date,
+    physical_stock: input.physical_stock,
+  })
+  if (!check.valid || !item) {
+    throw new Error(check.error ?? 'Data stok opname tidak valid.')
+  }
+
+  const phys = Math.round(Number(input.physical_stock) * 100) / 100
+  const cleanDate = input.date.trim()
+  const cleanNote = input.note?.trim() || null
+  const ledgerNote = cleanNote
+    ? `Stok opname (fisik ${phys} ${item.unit}): ${cleanNote}`
+    : `Stok opname (fisik ${phys} ${item.unit})`
+  const before = Number(item.stock)
+  const delta = check.delta
+  const number = nextDemoProcNumber(
+    procurement.stockMovements.map((m) => m.number),
+    'OPN',
+    cleanDate,
+  )
+  const nowIso = new Date().toISOString()
+  const movId = uid()
+
+  const mov: StockMovement = {
+    id: movId,
+    workspace_id: workspaceId,
+    user_id: 'demo-user',
+    number,
+    item_id: item.id,
+    movement_type: 'opname',
+    reason_code: null,
+    date: cleanDate,
+    qty: phys,
+    delta,
+    stock_before: before,
+    stock_after: phys,
+    note: cleanNote,
+    voided_at: null,
+    void_reason: null,
+    created_at: nowIso,
+    updated_at: nowIso,
+  }
+
+  const ledgerEntry: StockLedgerEntry = {
+    id: uid(),
+    workspace_id: workspaceId,
+    item_id: item.id,
+    date: cleanDate,
+    delta,
+    stock_before: before,
+    stock_after: phys,
+    ref_type: 'stock_opname',
+    ref_code: number,
+    note: ledgerNote,
+    created_at: nowIso,
+  }
+
+  procurement = {
+    ...procurement,
+    items: procurement.items.map((it) =>
+      it.id === item.id ? { ...it, stock: phys, updated_at: nowIso } : it,
+    ),
+    stockMovements: [mov, ...procurement.stockMovements],
+    stockLedger: [...procurement.stockLedger, ledgerEntry],
+  }
+  emit()
+  return movId
+}
+
+export function demoVoidStockMovement(movementId: string, reason: string): void {
+  const clean = reason.trim()
+  if (!clean) throw new Error('Alasan pembatalan wajib diisi.')
+  const mov = procurement.stockMovements.find((m) => m.id === movementId)
+  if (!mov) throw new Error('Mutasi stok tidak ditemukan.')
+  if (mov.voided_at) return
+
+  const item = procurement.items.find(
+    (it) => it.id === mov.item_id && it.workspace_id === mov.workspace_id,
+  )
+  if (!item) throw new Error('Barang tidak ditemukan.')
+
+  const check = canVoidStockMovement(mov, Number(item.stock), item.unit)
+  if (!check.allowed) {
+    throw new Error(check.error ?? 'Mutasi stok tidak dapat dibatalkan.')
+  }
+
+  const nowIso = new Date().toISOString()
+  const before = Number(item.stock)
+  const after = check.stockAfter
+  const reverseDelta = Math.round((after - before) * 100) / 100
+
+  const ledgerEntry: StockLedgerEntry = {
+    id: uid(),
+    workspace_id: mov.workspace_id,
+    item_id: item.id,
+    date: todayISO(),
+    delta: reverseDelta,
+    stock_before: before,
+    stock_after: after,
+    ref_type: mov.movement_type === 'out' ? 'stock_out_void' : 'stock_opname_void',
+    ref_code: mov.number,
+    note: `Batal ${mov.number}: ${clean}`,
+    created_at: nowIso,
+  }
+
+  procurement = {
+    ...procurement,
+    items: procurement.items.map((it) =>
+      it.id === item.id ? { ...it, stock: after, updated_at: nowIso } : it,
+    ),
+    stockMovements: procurement.stockMovements.map((m) =>
+      m.id === movementId
+        ? { ...m, voided_at: nowIso, void_reason: clean, updated_at: nowIso }
+        : m,
+    ),
+    stockLedger: [...procurement.stockLedger, ledgerEntry],
   }
   emit()
 }
