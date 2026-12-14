@@ -53,16 +53,20 @@ import {
   canVoidGrn,
   canVoidStockMovement,
   evaluateVendorInvoiceMatch,
+  findDuplicateVendorInvoice,
   formatStockOutReason,
   getPoReceivedQty,
   hasChosenQuoteChanged,
   isPoReceiveDone,
+  isSamePersonName,
   nextDemoProcNumber,
   nextPoNumber,
   validateGrnInput,
   validatePoNumberFormat,
+  validatePrDecision,
   validateStockOpnameInput,
   validateStockOutInput,
+  validateVendorInput,
 } from '@/utils/procurement'
 
 const DEMO_KEY = 'keuanganku-demo'
@@ -927,6 +931,7 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
       'Tambahan urea mendadak',
       'approved',
       {
+        approval_note: 'Vendor tunggal yang siap kirim mendadak',
         voided_at: voidTs,
         void_reason: 'Dibatalkan bersama PO karena digabung pengiriman berikutnya',
       },
@@ -2385,18 +2390,23 @@ export function demoCreateVendor(workspaceId: string, input: VendorInput): strin
   if (!ws || ws.kind !== 'business') {
     throw new Error('Vendor hanya bisa dibuat di buku Bisnis.')
   }
-  const name = input.name.trim()
-  if (!name) throw new Error('Nama vendor wajib diisi.')
+  const check = validateVendorInput({
+    workspaceId,
+    name: input.name,
+    phone: input.phone,
+    vendors: procurement.vendors,
+  })
+  if (!check.valid) throw new Error(check.error ?? 'Data vendor tidak valid.')
   const nowIso = new Date().toISOString()
   const id = uid()
   const created: Vendor = {
     id,
     workspace_id: workspaceId,
     user_id: 'demo-user',
-    name,
+    name: check.cleanName,
     specialty: input.specialty?.trim() || null,
     city: input.city?.trim() || null,
-    phone: input.phone?.trim() || null,
+    phone: check.cleanPhone,
     payment_term: input.payment_term.trim() || 'Net 14',
     archived_at: null,
     created_at: nowIso,
@@ -2408,8 +2418,16 @@ export function demoCreateVendor(workspaceId: string, input: VendorInput): strin
 }
 
 export function demoUpdateVendor(vendorId: string, input: VendorInput): void {
-  const name = input.name.trim()
-  if (!name) throw new Error('Nama vendor wajib diisi.')
+  const existing = procurement.vendors.find((v) => v.id === vendorId)
+  if (!existing) throw new Error('Vendor tidak ditemukan.')
+  const check = validateVendorInput({
+    workspaceId: existing.workspace_id,
+    editingVendorId: vendorId,
+    name: input.name,
+    phone: input.phone,
+    vendors: procurement.vendors,
+  })
+  if (!check.valid) throw new Error(check.error ?? 'Data vendor tidak valid.')
   const nowIso = new Date().toISOString()
   procurement = {
     ...procurement,
@@ -2417,10 +2435,10 @@ export function demoUpdateVendor(vendorId: string, input: VendorInput): void {
       v.id === vendorId
         ? {
             ...v,
-            name,
+            name: check.cleanName,
             specialty: input.specialty?.trim() || null,
             city: input.city?.trim() || null,
-            phone: input.phone?.trim() || null,
+            phone: check.cleanPhone,
             payment_term: input.payment_term.trim() || 'Net 14',
             updated_at: nowIso,
           }
@@ -2915,6 +2933,9 @@ export function demoCreatePr(
   if (!input.requester.trim() || !input.approver.trim()) {
     throw new Error('Peminta dan penyetuju wajib diisi.')
   }
+  if (isSamePersonName(input.requester, input.approver)) {
+    throw new Error('Peminta dan penyetuju tidak boleh orang yang sama.')
+  }
 
   const number = nextDemoProcNumber(
     procurement.prs.map((p) => p.number),
@@ -3053,11 +3074,9 @@ export function demoDecidePr(
   if (procurement.pos.some((po) => po.pr_id === prId && !po.voided_at)) {
     throw new Error('Status persetujuan terkunci karena PO sudah terbit.')
   }
-  if (
-    decision === 'approved' &&
-    !procurement.quotes.some((q) => q.pr_id === prId && q.is_active && q.is_chosen)
-  ) {
-    throw new Error('Pilih vendor di tahap Penawaran sebelum menyetujui.')
+  const decisionCheck = validatePrDecision(pr, procurement.quotes, decision, note)
+  if (!decisionCheck.valid) {
+    throw new Error(decisionCheck.error ?? 'Keputusan persetujuan tidak valid.')
   }
   const nowIso = new Date().toISOString()
   procurement = {
@@ -3394,6 +3413,16 @@ export function demoSaveVendorInvoice(
 
   const invNo = input.invoice_number.trim()
   if (!invNo) throw new Error('Nomor tagihan vendor wajib diisi.')
+  const dupInv = findDuplicateVendorInvoice({
+    poId,
+    vendorId: po.vendor_id,
+    invoiceNumber: invNo,
+    pos: procurement.pos,
+    vendorInvoices: procurement.vendorInvoices,
+  })
+  if (dupInv) {
+    throw new Error(`Nomor tagihan "${invNo}" sudah dipakai untuk vendor ${po.vendor_name}.`)
+  }
   const cleanDate = input.date.trim()
   if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
     throw new Error('Tanggal tagihan wajib diisi.')

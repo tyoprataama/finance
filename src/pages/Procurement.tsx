@@ -45,9 +45,11 @@ import {
   getProcurementCase,
   getSuggestedReorderQty,
   hasChosenQuoteChanged,
+  isSamePersonName,
   needsAction,
   nextPoNumber,
   parseNonNegativeQtyInput,
+  findDuplicateVendorInvoice,
   validateGrnInput,
   validateQuoteSelection,
   type StageActionKind,
@@ -118,6 +120,7 @@ type ReasonActionKind =
   | 'close-po'
   | 'inv-rev'
   | 'inv-allow'
+  | 'approve-single-vendor'
 
 interface ReasonModalState {
   kind: ReasonActionKind
@@ -494,6 +497,10 @@ export default function ProcurementPage() {
       setPrErr('Peminta dan penyetuju wajib diisi.')
       return
     }
+    if (isSamePersonName(prRequester, prApprover)) {
+      setPrErr('Peminta dan penyetuju tidak boleh orang yang sama.')
+      return
+    }
 
     setSavingPr(true)
     const res = await createPr({
@@ -688,6 +695,25 @@ export default function ProcurementPage() {
     prId: string,
     decision: 'approved' | 'rejected',
   ) {
+    if (decision === 'approved') {
+      const activeQuotes = quotes.filter(
+        (q) => q.pr_id === prId && q.is_active,
+      )
+      if (activeQuotes.length < 2) {
+        openReasonDialog({
+          kind: 'approve-single-vendor',
+          id: prId,
+          title: 'Setujui Penawaran < 2 Vendor',
+          description:
+            'Penawaran ini memiliki kurang dari 2 vendor pembanding. Isi alasan persetujuan agar tercatat di detail pengadaan.',
+          submitLabel: 'Setujui',
+          destructive: false,
+          placeholder:
+            'mis. Vendor tunggal yang siap kirim hari ini / kebutuhan mendesak',
+        })
+        return
+      }
+    }
     setDecidingPr(true)
     const err = await decidePr(prId, decision)
     setDecidingPr(false)
@@ -805,6 +831,8 @@ export default function ProcurementPage() {
         'approved_variance',
         clean,
       )
+    } else if (reasonTarget.kind === 'approve-single-vendor') {
+      err = await decidePr(reasonTarget.id, 'approved', clean)
     }
     setSubmittingReason(false)
 
@@ -843,6 +871,13 @@ export default function ProcurementPage() {
       toast.success('Penerimaan dibatalkan dan stok dikembalikan.')
     } else if (doneKind === 'payment') {
       toast.success('Pembayaran dibatalkan; tagihan kembali siap dibayar.')
+    } else if (doneKind === 'approve-single-vendor') {
+      setBanner({
+        targetTab: 3,
+        message: 'Permintaan disetujui. Siap terbitkan PO.',
+        label: 'Lanjut ke 3 Pesanan',
+      })
+      toast.success('Permintaan disetujui.')
     } else {
       toast.success('Dokumen dibatalkan.')
     }
@@ -994,6 +1029,19 @@ export default function ProcurementPage() {
     const invNo = vinvNo.trim()
     if (!invNo) {
       setVinvErr('Nomor tagihan vendor wajib diisi.')
+      return
+    }
+    const dupInv = findDuplicateVendorInvoice({
+      poId: vinvContext.po.id,
+      vendorId: vinvContext.po.vendor_id,
+      invoiceNumber: invNo,
+      pos,
+      vendorInvoices,
+    })
+    if (dupInv) {
+      setVinvErr(
+        `Nomor tagihan "${invNo}" sudah dipakai untuk vendor ${vinvContext.po.vendor_name}.`,
+      )
       return
     }
     if (!/^\d{4}-\d{2}-\d{2}$/.test(vinvDate.trim())) {
@@ -2684,6 +2732,14 @@ export default function ProcurementPage() {
                       ? ` · Alasan batal: ${activeCase.pr.void_reason}`
                       : ''}
                   </p>
+                  {activeCase.pr.approval_note && (
+                    <p className="text-muted-foreground">
+                      {activeCase.pr.approval_status === 'rejected'
+                        ? 'Catatan penolakan'
+                        : 'Alasan persetujuan'}
+                      : {activeCase.pr.approval_note}
+                    </p>
+                  )}
                 </div>
 
                 {/* Box 2: Penawaran */}
@@ -2717,6 +2773,13 @@ export default function ProcurementPage() {
                         </div>
                       ))}
                     </div>
+                    {activeCase.quotes.length < 2 &&
+                      !activeCase.pr.voided_at &&
+                      activeCase.pr.approval_status !== 'approved' && (
+                        <p className="text-muted-foreground">
+                          Penawaran kurang dari 2 vendor memerlukan alasan saat disetujui.
+                        </p>
+                      )}
                     {activeCase.pr.reason_non_cheapest && (
                       <p className="text-muted-foreground">
                         Alasan non-termurah: {activeCase.pr.reason_non_cheapest}

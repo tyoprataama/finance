@@ -130,7 +130,7 @@ export default function ItemsPage() {
   const [bName, setBName] = useState('')
   const [bCategory, setBCategory] = useState<string>('Pupuk & Bibit')
   const [bUnit, setBUnit] = useState<string>('sak')
-  const [bPriceRaw, setBPriceRaw] = useState('100.000')
+  const [bPriceRaw, setBPriceRaw] = useState('')
   const [bStockRaw, setBStockRaw] = useState('0')
   const [bMinStockRaw, setBMinStockRaw] = useState('0')
   const [bErr, setBErr] = useState<string | null>(null)
@@ -260,7 +260,7 @@ export default function ItemsPage() {
     setBName('')
     setBCategory(categoryChoices[0] ?? 'Operasional')
     setBUnit('sak')
-    setBPriceRaw('100.000')
+    setBPriceRaw('')
     setBStockRaw('0')
     setBMinStockRaw('0')
     setBErr(null)
@@ -840,7 +840,7 @@ export default function ItemsPage() {
                       setBPriceRaw(formatNominalDraft(e.target.value))
                       if (bErr) setBErr(null)
                     }}
-                    placeholder="100.000"
+                    placeholder="mis. 100.000"
                     className="pl-9 tabular-nums"
                   />
                 </div>

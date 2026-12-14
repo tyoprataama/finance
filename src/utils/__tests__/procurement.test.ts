@@ -16,19 +16,26 @@ import {
   canVoidStockMovement,
   countTabNeedsAction,
   evaluateVendorInvoiceMatch,
+  findDuplicateVendorInvoice,
   formatPoNumber,
   getLowStockItems,
   getProcurementCase,
   getSuggestedReorderQty,
   isItemLowStock,
+  isSamePersonName,
   needsAction,
   nextPoNumber,
+  normalizePersonName,
+  normalizeVendorName,
   parseNonNegativeQtyInput,
   validateGrnInput,
   validatePoNumberFormat,
+  validatePrDecision,
   validateQuoteSelection,
   validateStockOpnameInput,
   validateStockOutInput,
+  validateVendorInput,
+  validateVendorPhone,
 } from '../procurement'
 import {
   DEMO_BUSINESS_WS_ID,
@@ -40,6 +47,7 @@ import {
   demoCreateStockOpname,
   demoCreateStockOut,
   demoCreateVendor,
+  demoUpdateVendor,
   demoDecidePr,
   demoIssuePo,
   demoPayVendorInvoice,
@@ -291,7 +299,7 @@ describe('aturan pengadaan murni 6.2-6.4 & pembulatan rupiah', () => {
       ],
       null,
     )
-    demoDecidePr(prId, 'approved')
+    demoDecidePr(prId, 'approved', 'Vendor tunggal siap kirim')
     const po1 = demoIssuePo(prId, {
       date: '2026-12-12',
       eta_date: '2026-12-14',
@@ -938,7 +946,7 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
       ],
       null,
     )
-    demoDecidePr(prId, 'approved')
+    demoDecidePr(prId, 'approved', 'Penawaran tunggal uji pagu')
     // PO terbuka: 5 x 90.000 + ongkir 75.000 = 525.000 vs acuan 500.000 -> hemat = -25.000
     const poId = demoIssuePo(prId, {
       date: today,
@@ -1542,6 +1550,367 @@ describe('data demo dinamis Kediri: lintas tanggal & konsistensi penuh', () => {
         running = e.stock_after
       }
       expect(it.stock).toBe(running)
+    }
+  })
+})
+
+describe('kontrol pengadaan (Migrasi 08)', () => {
+  beforeEach(() => {
+    resetDemoStore()
+  })
+
+  it('menolak peminta dan penyetuju yang sama (abaikan kapital & spasi)', () => {
+    expect(normalizePersonName('  Pak   Agus ')).toBe('pakagus')
+    expect(isSamePersonName('Budi Santoso', 'budi   santoso')).toBe(true)
+    expect(isSamePersonName('Pak Agus', 'Budi Santoso')).toBe(false)
+
+    const today = todayISO()
+    expect(() =>
+      demoCreatePr(DEMO_BUSINESS_WS_ID, {
+        item_id: 'BRG-01',
+        qty: 2,
+        date: today,
+        need_date: today,
+        requester: 'Rina Kartika',
+        approver: '  rina   kartika ',
+      }),
+    ).toThrow(/tidak boleh orang yang sama/i)
+
+    const prId = demoCreatePr(DEMO_BUSINESS_WS_ID, {
+      item_id: 'BRG-01',
+      qty: 2,
+      date: today,
+      need_date: today,
+      requester: 'Pak Agus',
+      approver: 'Rina Kartika',
+    })
+    expect(prId).toBeTruthy()
+  })
+
+  it('menyetujui penawaran < 2 vendor wajib isi alasan & menyimpan approval_note', () => {
+    const today = todayISO()
+    const prSingle = demoCreatePr(DEMO_BUSINESS_WS_ID, {
+      item_id: 'BRG-01',
+      qty: 3,
+      date: today,
+      need_date: today,
+      requester: 'Pak Agus',
+      approver: 'Budi Santoso',
+    })
+    demoSaveQuotes(
+      prSingle,
+      [
+        {
+          vendor_id: 'V-01',
+          unit_price: 295000,
+          shipping: 0,
+          lead_days: 2,
+          payment_term: 'Net 14',
+          source_date: today,
+          is_modified: true,
+          is_chosen: true,
+        },
+      ],
+      null,
+    )
+
+    const procMid = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    const prObj = procMid.prs.find((p) => p.id === prSingle)!
+    expect(validatePrDecision(prObj, procMid.quotes, 'approved', null)).toMatchObject({
+      valid: false,
+      requiresReason: true,
+    })
+    expect(() => demoDecidePr(prSingle, 'approved', '   ')).toThrow(
+      /wajib diisi/i,
+    )
+
+    // Tolak dengan < 2 vendor tetap boleh tanpa alasan
+    const prReject = demoCreatePr(DEMO_BUSINESS_WS_ID, {
+      item_id: 'BRG-01',
+      qty: 2,
+      date: today,
+      need_date: today,
+      requester: 'Pak Agus',
+      approver: 'Budi Santoso',
+    })
+    demoSaveQuotes(
+      prReject,
+      [
+        {
+          vendor_id: 'V-01',
+          unit_price: 295000,
+          shipping: 0,
+          lead_days: 2,
+          payment_term: 'Net 14',
+          source_date: today,
+          is_modified: true,
+          is_chosen: true,
+        },
+      ],
+      null,
+    )
+    expect(() => demoDecidePr(prReject, 'rejected', null)).not.toThrow()
+
+    // Setujui 1 vendor dengan alasan -> tersimpan di approval_note
+    demoDecidePr(prSingle, 'approved', 'Vendor tunggal yang siap kirim hari ini')
+    const procAfter = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    expect(
+      procAfter.prs.find((p) => p.id === prSingle)?.approval_note,
+    ).toBe('Vendor tunggal yang siap kirim hari ini')
+
+    // Penawaran >= 2 vendor boleh disetujui tanpa alasan tambahan
+    const prDual = demoCreatePr(DEMO_BUSINESS_WS_ID, {
+      item_id: 'BRG-01',
+      qty: 4,
+      date: today,
+      need_date: today,
+      requester: 'Pak Agus',
+      approver: 'Budi Santoso',
+    })
+    demoSaveQuotes(
+      prDual,
+      [
+        {
+          vendor_id: 'V-01',
+          unit_price: 290000,
+          shipping: 0,
+          lead_days: 2,
+          payment_term: 'Net 14',
+          source_date: today,
+          is_modified: true,
+          is_chosen: true,
+        },
+        {
+          vendor_id: 'V-02',
+          unit_price: 300000,
+          shipping: 0,
+          lead_days: 3,
+          payment_term: 'Net 7',
+          source_date: today,
+          is_modified: true,
+          is_chosen: false,
+        },
+      ],
+      null,
+    )
+    expect(() => demoDecidePr(prDual, 'approved', null)).not.toThrow()
+  })
+
+  it('menolak nomor tagihan sama dari vendor yang sama (kecuali batal), mengizinkan vendor berbeda & revisi PO sama', () => {
+    const today = todayISO()
+    const makeReceivedPo = (vendorId: string, price: number) => {
+      const prId = demoCreatePr(DEMO_BUSINESS_WS_ID, {
+        item_id: 'BRG-01',
+        qty: 2,
+        date: today,
+        need_date: today,
+        requester: 'Pak Agus',
+        approver: 'Rina Kartika',
+      })
+      demoSaveQuotes(
+        prId,
+        [
+          {
+            vendor_id: vendorId,
+            unit_price: price,
+            shipping: 0,
+            lead_days: 1,
+            payment_term: 'COD',
+            source_date: today,
+            is_modified: true,
+            is_chosen: true,
+          },
+        ],
+        null,
+      )
+      demoDecidePr(prId, 'approved', 'Pemasok siap kirim')
+      const poId = demoIssuePo(prId, { date: today, eta_date: today })
+      demoCreateGrn(poId, { date: today, qty_received: 2, qty_rejected: 0 })
+      return poId
+    }
+
+    const poA1 = makeReceivedPo('V-01', 295000)
+    const poA2 = makeReceivedPo('V-01', 295000)
+    const poB1 = makeReceivedPo('V-02', 296000)
+
+    const invA1Id = demoSaveVendorInvoice(poA1, {
+      invoice_number: 'INV-KDR-999',
+      date: today,
+      qty_billed: 2,
+      unit_price: 295000,
+      shipping: 0,
+    })
+
+    // PO2 dari vendor yang sama (V-01) memakai nomor tagihan yang sama (beda huruf/spasi) ditolak
+    expect(() =>
+      demoSaveVendorInvoice(poA2, {
+        invoice_number: '  inv-kdr-999 ',
+        date: today,
+        qty_billed: 2,
+        unit_price: 295000,
+        shipping: 0,
+      }),
+    ).toThrow(/sudah dipakai untuk vendor/i)
+
+    // Revisi PO yang sama tetap diperbolehkan dengan nomor tagihan yang sama
+    demoResolveVendorInvoice(invA1Id, 'revision_requested', 'Koreksi harga uji')
+    expect(() =>
+      demoSaveVendorInvoice(poA1, {
+        invoice_number: 'INV-KDR-999',
+        date: today,
+        qty_billed: 2,
+        unit_price: 296000,
+        shipping: 0,
+      }),
+    ).not.toThrow()
+
+    // Vendor BERBEDA (V-02) boleh memakai nomor INV-KDR-999
+    expect(() =>
+      demoSaveVendorInvoice(poB1, {
+        invoice_number: 'INV-KDR-999',
+        date: today,
+        qty_billed: 2,
+        unit_price: 296000,
+        shipping: 0,
+      }),
+    ).not.toThrow()
+
+    // Tagihan yang sudah dibatalkan (voided_at != null) tidak memblokir pemakaian nomor lagi
+    expect(
+      findDuplicateVendorInvoice({
+        poId: poA2,
+        vendorId: 'V-01',
+        invoiceNumber: 'INV-KDR-999',
+        pos: [
+          { id: poA1, vendor_id: 'V-01' },
+          { id: poA2, vendor_id: 'V-01' },
+        ],
+        vendorInvoices: [
+          {
+            id: 'inv-void',
+            po_id: poA1,
+            invoice_number: 'INV-KDR-999',
+            voided_at: '2026-12-14T00:00:00Z',
+          },
+        ],
+      }),
+    ).toBeNull()
+  })
+
+  it('menolak nama vendor duplikat & memvalidasi format telepon vendor', () => {
+    expect(normalizeVendorName('  PT   Agro  Jaya ')).toBe('pt agro jaya')
+    expect(validateVendorPhone('')).toEqual({ valid: true, clean: null, error: null })
+    expect(validateVendorPhone('  ')).toEqual({ valid: true, clean: null, error: null })
+    expect(validateVendorPhone('+62 812-3456-7890')).toEqual({
+      valid: true,
+      clean: '+62 812-3456-7890',
+      error: null,
+    })
+    expect(validateVendorPhone('1234567').valid).toBe(false)
+    expect(validateVendorPhone('0812-abc-9999').valid).toBe(false)
+    expect(validateVendorPhone('(0354) 681234').valid).toBe(false)
+
+    // Telepon tidak valid ditolak
+    expect(() =>
+      demoCreateVendor(DEMO_BUSINESS_WS_ID, {
+        name: 'UD Baru Uji',
+        phone: '12345',
+        payment_term: 'COD',
+      }),
+    ).toThrow(/minimal 8 digit/i)
+
+    expect(() =>
+      demoCreateVendor(DEMO_BUSINESS_WS_ID, {
+        name: 'UD Baru Uji',
+        phone: '0812-abc-1234',
+        payment_term: 'COD',
+      }),
+    ).toThrow(/angka, spasi/i)
+
+    // Telepon kosong & format valid diterima
+    const v1 = demoCreateVendor(DEMO_BUSINESS_WS_ID, {
+      name: 'UD Baru Uji',
+      phone: '',
+      payment_term: 'COD',
+    })
+    const v2 = demoCreateVendor(DEMO_BUSINESS_WS_ID, {
+      name: 'Toko Sawah Uji',
+      phone: '+62 813-9000-1122',
+      payment_term: 'Net 7',
+    })
+
+    // Nama duplikat (abaikan kapital & spasi ganda) ditolak saat tambah & ubah
+    expect(() =>
+      demoCreateVendor(DEMO_BUSINESS_WS_ID, {
+        name: '  ud   baru  uji ',
+        phone: '08123456789',
+        payment_term: 'COD',
+      }),
+    ).toThrow(/sudah ada/i)
+
+    expect(() =>
+      demoUpdateVendor(v2, {
+        name: 'ud  baru uji',
+        phone: '+62 813-9000-1122',
+        payment_term: 'Net 7',
+      }),
+    ).toThrow(/sudah ada/i)
+
+    const procBeforeUpdate = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    const editSelfCheck = validateVendorInput({
+      workspaceId: DEMO_BUSINESS_WS_ID,
+      editingVendorId: v1,
+      name: 'UD Baru Uji',
+      phone: '0812 3456',
+      vendors: procBeforeUpdate.vendors,
+    })
+    expect(editSelfCheck.valid).toBe(true)
+
+    expect(v2).toBeTruthy()
+  })
+
+  it('dataset demo awal mematuhi seluruh aturan kontrol pengadaan', () => {
+    const proc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+
+    // 1. Tidak ada PR dengan peminta = penyetuju
+    for (const pr of proc.prs) {
+      expect(isSamePersonName(pr.requester, pr.approver)).toBe(false)
+    }
+
+    // 2. PR yang disetujui & punya < 2 penawaran aktif wajib punya approval_note
+    for (const pr of proc.prs) {
+      if (pr.approval_status === 'approved') {
+        const activeQuotes = proc.quotes.filter(
+          (q) => q.pr_id === pr.id && q.is_active,
+        )
+        if (activeQuotes.length < 2) {
+          expect((pr.approval_note ?? '').trim().length).toBeGreaterThan(0)
+        }
+      }
+    }
+
+    // 3. Tidak ada nomor tagihan aktif duplikat untuk vendor yang sama
+    const poById = new Map(proc.pos.map((p) => [p.id, p]))
+    for (const inv of proc.vendorInvoices) {
+      if (inv.voided_at) continue
+      const po = poById.get(inv.po_id)!
+      const dup = findDuplicateVendorInvoice({
+        poId: inv.po_id,
+        vendorId: po.vendor_id,
+        invoiceNumber: inv.invoice_number,
+        pos: proc.pos,
+        vendorInvoices: proc.vendorInvoices,
+      })
+      expect(dup).toBeNull()
+    }
+
+    // 4. Tidak ada nama vendor duplikat & semua telepon valid/kosong
+    const seenNames = new Set<string>()
+    for (const v of proc.vendors) {
+      const norm = normalizeVendorName(v.name)
+      expect(seenNames.has(norm)).toBe(false)
+      seenNames.add(norm)
+      expect(validateVendorPhone(v.phone).valid).toBe(true)
     }
   })
 })

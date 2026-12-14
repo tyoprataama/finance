@@ -273,6 +273,16 @@ export function ApprovalSheetPaper({
                 <b>Alasan non-termurah:</b> {pr.reason_non_cheapest}
               </div>
             )}
+            {pr.approval_note && (
+              <div className="text-[11px] text-neutral-600">
+                <b>
+                  {pr.approval_status === 'rejected'
+                    ? 'Catatan penolakan:'
+                    : 'Alasan persetujuan:'}
+                </b>{' '}
+                {pr.approval_note}
+              </div>
+            )}
           </div>
           <div className="w-full shrink-0 sm:w-52 print:w-52">
             <div className="flex justify-between gap-2 text-sm font-bold">

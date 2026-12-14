@@ -12,6 +12,7 @@ import {
   parseNominalInput,
   todayISO,
 } from '@/utils/format'
+import { validateVendorInput } from '@/utils/procurement'
 import { VendorsSkeleton } from '@/components/PageSkeletons'
 import { ErrorState } from '@/components/ErrorState'
 import { FadeIn } from '@/components/FadeUp'
@@ -156,16 +157,23 @@ export default function VendorsPage() {
   async function handleSaveVendor(e: FormEvent) {
     e.preventDefault()
     setVErr(null)
-    if (!vName.trim()) {
-      setVErr('Nama vendor wajib diisi.')
+    const check = validateVendorInput({
+      workspaceId: activeWorkspace?.id ?? '',
+      editingVendorId: editing?.id ?? null,
+      name: vName,
+      phone: vPhone,
+      vendors,
+    })
+    if (!check.valid) {
+      setVErr(check.error ?? 'Data vendor tidak valid.')
       return
     }
     setSavingVendor(true)
     const payload = {
-      name: vName.trim(),
+      name: check.cleanName,
       specialty: vSpec.trim() || null,
       city: vCity.trim() || null,
-      phone: vPhone.trim() || null,
+      phone: check.cleanPhone,
       payment_term: vTerm,
     }
     const err = editing
@@ -502,9 +510,15 @@ export default function VendorsPage() {
                 <Input
                   id="v-phone"
                   value={vPhone}
-                  onChange={(e) => setVPhone(e.target.value)}
-                  placeholder="08xx / 022-..."
+                  onChange={(e) => {
+                    setVPhone(e.target.value)
+                    if (vErr) setVErr(null)
+                  }}
+                  placeholder="08xx / +62 812-..."
                 />
+                <p className="text-[11px] text-muted-foreground">
+                  Angka, spasi, +, - (minimal 8 digit, opsional)
+                </p>
               </div>
               <div className="space-y-1.5">
                 <Label htmlFor="v-term">Termin</Label>

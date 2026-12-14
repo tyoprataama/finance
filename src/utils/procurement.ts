@@ -1484,3 +1484,152 @@ export function canVoidStockMovement(
   }
   return { allowed: true, error: null, stockAfter }
 }
+
+// ============================================================
+// Kontrol Tambahan Pengadaan & Vendor (Migrasi 08)
+// ============================================================
+
+/** Normalisasi nama orang: huruf kecil tanpa spasi untuk membandingkan peminta vs penyetuju. */
+export function normalizePersonName(name: string | null | undefined): string {
+  return (name ?? '').toLowerCase().replace(/\s+/g, '')
+}
+
+/** True bila peminta dan penyetuju adalah orang yang sama (abaikan huruf besar/kecil & spasi). */
+export function isSamePersonName(
+  requester: string | null | undefined,
+  approver: string | null | undefined,
+): boolean {
+  const req = normalizePersonName(requester)
+  const app = normalizePersonName(approver)
+  return Boolean(req && req === app)
+}
+
+/** Validasi persetujuan PR: < 2 vendor aktif boleh disetujui, namun wajib isi alasan. */
+export function validatePrDecision(
+  pr: Pick<PurchaseRequest, 'id' | 'voided_at'> | null,
+  quotes: Array<Pick<Quote, 'pr_id' | 'is_active' | 'is_chosen'>>,
+  decision: 'approved' | 'rejected',
+  note?: string | null,
+): { valid: boolean; requiresReason: boolean; error: string | null } {
+  if (!pr || pr.voided_at) {
+    return { valid: false, requiresReason: false, error: 'Permintaan tidak ditemukan.' }
+  }
+  const activeQuotes = quotes.filter((q) => q.pr_id === pr.id && q.is_active)
+  if (decision === 'approved' && !activeQuotes.some((q) => q.is_chosen)) {
+    return {
+      valid: false,
+      requiresReason: false,
+      error: 'Pilih vendor di tahap Penawaran sebelum menyetujui.',
+    }
+  }
+  const requiresReason = decision === 'approved' && activeQuotes.length < 2
+  if (requiresReason && !(note ?? '').trim()) {
+    return {
+      valid: false,
+      requiresReason: true,
+      error: 'Alasan wajib diisi bila menyetujui penawaran kurang dari 2 vendor.',
+    }
+  }
+  return { valid: true, requiresReason, error: null }
+}
+
+/** Cari tagihan vendor aktif lain dari vendor yang sama dengan nomor tagihan sama (abaikan huruf besar/kecil). */
+export function findDuplicateVendorInvoice<
+  TInv extends Pick<VendorInvoice, 'id' | 'po_id' | 'invoice_number' | 'voided_at'>,
+>(params: {
+  poId: string
+  vendorId: string
+  invoiceNumber: string
+  pos: Array<Pick<PurchaseOrder, 'id' | 'vendor_id'>>
+  vendorInvoices: TInv[]
+}): TInv | null {
+  const normInv = (params.invoiceNumber || '').trim().toLowerCase()
+  if (!normInv) return null
+  const poVendorMap = new Map(params.pos.map((p) => [p.id, p.vendor_id]))
+  for (const inv of params.vendorInvoices) {
+    if (inv.voided_at) continue
+    if (inv.po_id === params.poId) continue
+    if (poVendorMap.get(inv.po_id) !== params.vendorId) continue
+    if ((inv.invoice_number || '').trim().toLowerCase() === normInv) {
+      return inv
+    }
+  }
+  return null
+}
+
+/** Normalisasi nama vendor untuk pengecekan duplikat per buku. */
+export function normalizeVendorName(name: string | null | undefined): string {
+  return (name ?? '').trim().toLowerCase().replace(/\s+/g, ' ')
+}
+
+/** Validasi telepon vendor: opsional, hanya angka, spasi, +, -, dan minimal 8 digit bila diisi. */
+export function validateVendorPhone(rawPhone: string | null | undefined): {
+  valid: boolean
+  clean: string | null
+  error: string | null
+} {
+  const clean = (rawPhone ?? '').trim()
+  if (!clean) {
+    return { valid: true, clean: null, error: null }
+  }
+  if (!/^[0-9+ -]+$/.test(clean)) {
+    return {
+      valid: false,
+      clean,
+      error: 'Telepon hanya boleh berisi angka, spasi, +, atau -.',
+    }
+  }
+  const digits = clean.replace(/\D/g, '')
+  if (digits.length < 8) {
+    return {
+      valid: false,
+      clean,
+      error: 'Nomor telepon minimal 8 digit.',
+    }
+  }
+  return { valid: true, clean, error: null }
+}
+
+/** Validasi lengkap input vendor (nama unik dalam buku + format telepon). */
+export function validateVendorInput(params: {
+  workspaceId: string
+  editingVendorId?: string | null
+  name: string
+  phone?: string | null
+  vendors: Array<Pick<Vendor, 'id' | 'workspace_id' | 'name'>>
+}): {
+  valid: boolean
+  cleanName: string
+  cleanPhone: string | null
+  error: string | null
+} {
+  const cleanName = (params.name || '').trim()
+  if (!cleanName) {
+    return { valid: false, cleanName: '', cleanPhone: null, error: 'Nama vendor wajib diisi.' }
+  }
+  const norm = normalizeVendorName(cleanName)
+  const dup = params.vendors.find(
+    (v) =>
+      v.workspace_id === params.workspaceId &&
+      v.id !== (params.editingVendorId ?? '') &&
+      normalizeVendorName(v.name) === norm,
+  )
+  if (dup) {
+    return {
+      valid: false,
+      cleanName,
+      cleanPhone: null,
+      error: `Nama vendor "${dup.name}" sudah ada di buku ini.`,
+    }
+  }
+  const phoneRes = validateVendorPhone(params.phone)
+  if (!phoneRes.valid) {
+    return {
+      valid: false,
+      cleanName,
+      cleanPhone: phoneRes.clean,
+      error: phoneRes.error,
+    }
+  }
+  return { valid: true, cleanName, cleanPhone: phoneRes.clean, error: null }
+}
