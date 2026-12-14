@@ -84,7 +84,7 @@ export default function SummaryCards({
       {/* Desktop: 3 kartu sejajar */}
       <FadeStagger className="hidden gap-3 md:grid md:grid-cols-3">
         <FadeItem index={0}>
-          <Card className="flex h-full flex-col justify-start p-4">
+          <Card className="flex h-full min-w-0 flex-col justify-start p-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-muted-foreground">
                 Pemasukan
@@ -93,7 +93,7 @@ export default function SummaryCards({
                 <TrendingUp className="h-4 w-4" />
               </span>
             </div>
-            <p className="mt-2 text-[22px] font-bold leading-tight tabular-nums text-income-foreground">
+            <p className="mt-2 break-words text-base font-bold leading-tight tabular-nums text-income-foreground lg:text-[22px]">
               {fmtIn(income)}
             </p>
             {incomeNote && (
@@ -105,7 +105,7 @@ export default function SummaryCards({
         </FadeItem>
 
         <FadeItem index={1}>
-          <Card className="flex h-full flex-col justify-start p-4">
+          <Card className="flex h-full min-w-0 flex-col justify-start p-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-muted-foreground">
                 Pengeluaran
@@ -114,14 +114,14 @@ export default function SummaryCards({
                 <TrendingDown className="h-4 w-4" />
               </span>
             </div>
-            <p className="mt-2 text-[22px] font-bold leading-tight tabular-nums text-expense-foreground">
+            <p className="mt-2 break-words text-base font-bold leading-tight tabular-nums text-expense-foreground lg:text-[22px]">
               {fmtOut(expense)}
             </p>
           </Card>
         </FadeItem>
 
         <FadeItem index={2}>
-          <Card className="flex h-full flex-col justify-start p-4">
+          <Card className="flex h-full min-w-0 flex-col justify-start p-4">
             <div className="flex items-center justify-between gap-2">
               <span className="text-xs font-medium text-muted-foreground">
                 {balanceLabel}
@@ -137,7 +137,7 @@ export default function SummaryCards({
               </span>
             </div>
             <p
-              className={`mt-2 text-[22px] font-bold leading-tight tabular-nums ${
+              className={`mt-2 break-words text-base font-bold leading-tight tabular-nums lg:text-[22px] ${
                 balance >= 0 ? 'text-income-foreground' : 'text-expense-foreground'
               }`}
             >

@@ -164,11 +164,19 @@
 
 @media print {
   html,
+  html.dark,
+  body,
   body:has(> .print-only-sheet) {
+    color-scheme: light !important;
+    --background: 0 0% 100%;
+    --foreground: 0 0% 7%;
+    --border: 0 0% 82%;
     height: auto !important;
     overflow: visible !important;
     background: #ffffff !important;
-    color: #000000 !important;
+    color: #111111 !important;
+    -webkit-print-color-adjust: exact !important;
+    print-color-adjust: exact !important;
   }
   body:has(> .print-only-sheet) > *:not(.print-only-sheet) {
     display: none !important;
@@ -181,9 +189,12 @@
     padding: 0 !important;
     margin: 0 !important;
     background: #ffffff !important;
+    color: #111111 !important;
     overflow: visible !important;
   }
   .print-only-sheet .print-paper-card {
+    background: #ffffff !important;
+    color: #111111 !important;
     border: 0 !important;
     border-radius: 0 !important;
     box-shadow: none !important;
@@ -196,6 +207,7 @@
     margin-right: auto !important;
     padding: 4mm !important;
   }
+  .print-only-sheet tr,
   .print-only-sheet .print-avoid-break {
     break-inside: avoid;
     page-break-inside: avoid;

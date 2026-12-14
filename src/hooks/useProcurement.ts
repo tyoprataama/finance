@@ -5,6 +5,8 @@ import type {
   GoodsReceipt,
   GoodsReceiptInput,
   PrApprovalStatus,
+  ProcurementBudget,
+  ProcurementBudgetInput,
   ProcItem,
   ProcItemInput,
   PurchaseOrder,
@@ -42,6 +44,7 @@ import {
   demoSaveVendorInvoice,
   demoUpdateItem,
   demoUpdateVendor,
+  demoUpsertProcurementBudget,
   demoUpsertVendorPrice,
   demoVoidGrn,
   demoVoidPo,
@@ -67,10 +70,13 @@ function isMissingSchemaError(
 
 function mapProcurementError(
   err: { code?: string; message?: string } | null,
-  migrationHint: '04' | '05' = '04',
+  migrationHint: '04' | '05' | '06' = '04',
 ): string {
   if (!err) return 'Terjadi kesalahan.'
   if (isMissingSchemaError(err)) {
+    if (migrationHint === '06') {
+      return 'Fitur pagu pengadaan belum tersedia. Jalankan Migrasi 06 di SQL Editor Supabase terlebih dahulu.'
+    }
     return migrationHint === '05'
       ? 'Fitur Penerimaan, Tagihan, dan Pembayaran belum tersedia. Jalankan Migrasi 05 di SQL Editor Supabase terlebih dahulu.'
       : 'Tabel Pengadaan belum tersedia. Jalankan Migrasi 04 di SQL Editor Supabase terlebih dahulu.'
@@ -93,7 +99,9 @@ export function useProcurement(
   const [grns, setGrns] = useState<GoodsReceipt[]>([])
   const [vendorInvoices, setVendorInvoices] = useState<VendorInvoice[]>([])
   const [vendorPayments, setVendorPayments] = useState<VendorPayment[]>([])
+  const [budgets, setBudgets] = useState<ProcurementBudget[]>([])
   const [execSchemaMissing, setExecSchemaMissing] = useState(false)
+  const [budgetSchemaMissing, setBudgetSchemaMissing] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const loadedWsRef = useRef<string | null>(null)
@@ -110,7 +118,9 @@ export function useProcurement(
       setGrns([])
       setVendorInvoices([])
       setVendorPayments([])
+      setBudgets([])
       setExecSchemaMissing(false)
+      setBudgetSchemaMissing(false)
       setError(null)
       setLoading(false)
       return
@@ -127,7 +137,9 @@ export function useProcurement(
       setGrns(d.grns)
       setVendorInvoices(d.vendorInvoices)
       setVendorPayments(d.vendorPayments)
+      setBudgets(d.budgets)
       setExecSchemaMissing(false)
+      setBudgetSchemaMissing(false)
       setError(null)
       loadedWsRef.current = workspaceId
       setLoading(false)
@@ -141,64 +153,80 @@ export function useProcurement(
     setError(null)
     if (loadedWsRef.current !== workspaceId) setLoading(true)
 
-    const [vRes, iRes, vpRes, stkRes, prRes, qRes, poRes, grnRes, vinvRes, vpayRes] =
-      await Promise.all([
-        supabase
-          .from('finance_vendors')
-          .select('*')
-          .eq('workspace_id', workspaceId)
-          .order('name', { ascending: true }),
-        supabase
-          .from('finance_items')
-          .select('*')
-          .eq('workspace_id', workspaceId)
-          .order('name', { ascending: true }),
-        supabase
-          .from('finance_vendor_prices')
-          .select('*')
-          .eq('workspace_id', workspaceId),
-        supabase
-          .from('finance_stock_ledger')
-          .select('*')
-          .eq('workspace_id', workspaceId)
-          .order('date', { ascending: false })
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('finance_purchase_requests')
-          .select('*')
-          .eq('workspace_id', workspaceId)
-          .order('date', { ascending: false })
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('finance_quotes')
-          .select('*')
-          .eq('workspace_id', workspaceId)
-          .eq('is_active', true),
-        supabase
-          .from('finance_purchase_orders')
-          .select('*')
-          .eq('workspace_id', workspaceId)
-          .order('date', { ascending: false })
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('finance_goods_receipts')
-          .select('*')
-          .eq('workspace_id', workspaceId)
-          .order('date', { ascending: false })
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('finance_vendor_invoices')
-          .select('*')
-          .eq('workspace_id', workspaceId)
-          .order('date', { ascending: false })
-          .order('created_at', { ascending: false }),
-        supabase
-          .from('finance_vendor_payments')
-          .select('*')
-          .eq('workspace_id', workspaceId)
-          .order('date', { ascending: false })
-          .order('created_at', { ascending: false }),
-      ])
+    const [
+      vRes,
+      iRes,
+      vpRes,
+      stkRes,
+      prRes,
+      qRes,
+      poRes,
+      grnRes,
+      vinvRes,
+      vpayRes,
+      budRes,
+    ] = await Promise.all([
+      supabase
+        .from('finance_vendors')
+        .select('*')
+        .eq('workspace_id', workspaceId)
+        .order('name', { ascending: true }),
+      supabase
+        .from('finance_items')
+        .select('*')
+        .eq('workspace_id', workspaceId)
+        .order('name', { ascending: true }),
+      supabase
+        .from('finance_vendor_prices')
+        .select('*')
+        .eq('workspace_id', workspaceId),
+      supabase
+        .from('finance_stock_ledger')
+        .select('*')
+        .eq('workspace_id', workspaceId)
+        .order('date', { ascending: false })
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('finance_purchase_requests')
+        .select('*')
+        .eq('workspace_id', workspaceId)
+        .order('date', { ascending: false })
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('finance_quotes')
+        .select('*')
+        .eq('workspace_id', workspaceId)
+        .eq('is_active', true),
+      supabase
+        .from('finance_purchase_orders')
+        .select('*')
+        .eq('workspace_id', workspaceId)
+        .order('date', { ascending: false })
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('finance_goods_receipts')
+        .select('*')
+        .eq('workspace_id', workspaceId)
+        .order('date', { ascending: false })
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('finance_vendor_invoices')
+        .select('*')
+        .eq('workspace_id', workspaceId)
+        .order('date', { ascending: false })
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('finance_vendor_payments')
+        .select('*')
+        .eq('workspace_id', workspaceId)
+        .order('date', { ascending: false })
+        .order('created_at', { ascending: false }),
+      supabase
+        .from('finance_procurement_budgets')
+        .select('*')
+        .eq('workspace_id', workspaceId)
+        .order('category_name', { ascending: true }),
+    ])
 
     const firstCoreErr =
       vRes.error ||
@@ -249,6 +277,25 @@ export function useProcurement(
         ((vpayRes.data ?? []) as VendorPayment[]).map((vp) => ({
           ...vp,
           amount: Number(vp.amount),
+        })),
+      )
+    }
+
+    if (budRes.error) {
+      if (isMissingSchemaError(budRes.error)) {
+        setBudgetSchemaMissing(true)
+        setBudgets([])
+      } else {
+        setError(mapProcurementError(budRes.error, '06'))
+        setLoading(false)
+        return
+      }
+    } else {
+      setBudgetSchemaMissing(false)
+      setBudgets(
+        ((budRes.data ?? []) as ProcurementBudget[]).map((b) => ({
+          ...b,
+          budget_amount: Number(b.budget_amount),
         })),
       )
     }
@@ -332,6 +379,7 @@ export function useProcurement(
         setGrns(d.grns)
         setVendorInvoices(d.vendorInvoices)
         setVendorPayments(d.vendorPayments)
+        setBudgets(d.budgets)
       })
     }
   }, [load, demo, workspaceId, enabled])
@@ -868,6 +916,31 @@ export function useProcurement(
     return null
   }
 
+  async function upsertBudget(
+    input: ProcurementBudgetInput,
+  ): Promise<string | null> {
+    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (demo) {
+      try {
+        demoUpsertProcurementBudget(workspaceId, input)
+        return null
+      } catch (e) {
+        return e instanceof Error ? e.message : 'Gagal menyimpan pagu anggaran'
+      }
+    }
+    const { error: err } = await supabase.rpc(
+      'finance_upsert_procurement_budget',
+      {
+        p_workspace_id: workspaceId,
+        p_category_name: input.category_name.trim(),
+        p_budget_amount: input.budget_amount,
+      },
+    )
+    if (err) return mapProcurementError(err, '06')
+    await load()
+    return null
+  }
+
   return {
     vendors,
     items,
@@ -879,7 +952,9 @@ export function useProcurement(
     grns,
     vendorInvoices,
     vendorPayments,
+    budgets,
     execSchemaMissing,
+    budgetSchemaMissing,
     loading,
     error,
     reload: load,
@@ -905,6 +980,7 @@ export function useProcurement(
     resolveVendorInvoice,
     payVendorInvoice,
     voidVendorPayment,
+    upsertBudget,
   }
 }
 

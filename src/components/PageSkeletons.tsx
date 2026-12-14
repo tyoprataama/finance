@@ -373,3 +373,37 @@ export function ProcurementSkeleton() {
     </div>
   )
 }
+
+export function ProcurementSummarySkeleton() {
+  return (
+    <div className="space-y-4">
+      <div className="flex flex-wrap items-center justify-between gap-3">
+        <Skeleton className="hidden h-7 w-32 md:block" />
+        <Skeleton className="h-9 w-28 rounded-md" />
+      </div>
+      <div className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
+        {Array.from({ length: 4 }).map((_, i) => (
+          <Card key={i} className="p-4">
+            <Skeleton className="h-3.5 w-28" />
+            <Skeleton className="mt-2 h-7 w-32" />
+            <Skeleton className="mt-2 h-3 w-36" />
+          </Card>
+        ))}
+      </div>
+      <div className="grid grid-cols-1 gap-4 lg:grid-cols-2">
+        {Array.from({ length: 2 }).map((_, i) => (
+          <Card key={i} className="overflow-hidden">
+            <CardHeader className="border-b border-border py-3.5">
+              <Skeleton className="h-5 w-36" />
+            </CardHeader>
+            <CardContent className="space-y-3 pt-4">
+              {Array.from({ length: 3 }).map((__, j) => (
+                <Skeleton key={j} className="h-12 w-full rounded-md" />
+              ))}
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+    </div>
+  )
+}

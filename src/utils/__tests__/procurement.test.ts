@@ -4,9 +4,11 @@ import {
   buildQuoteComparisonRows,
   buildStageRows,
   calcLineAmount,
+  calcProcurementMetrics,
   calcQuoteTotal,
   calcRefDiff,
   calcSavingsVsRef,
+  calcVendorOnTime,
   canClosePoShort,
   canRecordVendorInvoice,
   canVoidGrn,
@@ -36,6 +38,7 @@ import {
   demoSaveQuotes,
   demoSaveVendorInvoice,
   demoUpdateWorkspace,
+  demoUpsertProcurementBudget,
   demoUpsertVendorPrice,
   demoVoidGrn,
   demoVoidPo,
@@ -797,5 +800,261 @@ describe('aturan pengadaan Fase 4 (6.2, 6.5–6.8, 6.10–6.11)', () => {
         getDemoProcurement(DEMO_BUSINESS_WS_ID).grns,
       ).allowed,
     ).toBe(false)
+  })
+})
+
+describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
+  beforeEach(() => {
+    resetDemoStore()
+  })
+
+  it('menghitung metrik ringkasan seed demo dan ketepatan kirim vendor', () => {
+    const proc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    const m = calcProcurementMetrics({
+      vendors: proc.vendors,
+      items: proc.items,
+      pos: proc.pos,
+      grns: proc.grns,
+      vendorInvoices: proc.vendorInvoices,
+      vendorPayments: proc.vendorPayments,
+      budgets: proc.budgets,
+      budgetYear: 2026,
+    })
+
+    expect(m.totalPaid).toBe(2565000)
+    expect(m.totalSavings).toBe(210000)
+    expect(m.totalGrns).toBe(3)
+    expect(m.onTimeGrns).toBe(3)
+    expect(m.onTimePct).toBe(100)
+    expect(m.openCommitment).toBe(2960000)
+    expect(m.totalBudget).toBe(10500000)
+
+    const v1OnTime = calcVendorOnTime('V-01', proc.pos, proc.grns)
+    expect(v1OnTime).toEqual({ totalGrns: 1, onTimeGrns: 1, pct: 100 })
+    const v3OnTime = calcVendorOnTime('V-03', proc.pos, proc.grns)
+    expect(v3OnTime).toEqual({ totalGrns: 0, onTimeGrns: 0, pct: null })
+
+    const pupukBudget = m.budgetRows.find((b) => b.category === 'Pupuk & Bibit')!
+    expect(pupukBudget.paid).toBe(2565000)
+    expect(pupukBudget.committed).toBe(0)
+    expect(pupukBudget.overBudget).toBe(false)
+  })
+
+  it('angka hemat & komitmen memasukkan ongkir sekali per PO, serta pagu bisa diubah lewat demoUpsertProcurementBudget', () => {
+    const vId = demoCreateVendor(DEMO_BUSINESS_WS_ID, {
+      name: 'Vendor Ongkir Uji',
+      payment_term: 'Net 14',
+    })
+    const itemId = demoCreateItem(DEMO_BUSINESS_WS_ID, {
+      name: 'Kapur Dolomit',
+      category_name: 'Pupuk & Bibit',
+      expense_category_id: 'b-pupuk',
+      unit: 'sak',
+      ref_price: 100000,
+      stock: 0,
+    })
+    const prId = demoCreatePr(DEMO_BUSINESS_WS_ID, {
+      item_id: itemId,
+      qty: 5,
+      date: '2026-12-13',
+      need_date: '2026-12-20',
+      requester: 'Staf Gudang',
+      approver: 'Manajer',
+    })
+    demoSaveQuotes(
+      prId,
+      [
+        {
+          vendor_id: vId,
+          unit_price: 90000,
+          shipping: 75000,
+          lead_days: 2,
+          payment_term: 'Net 14',
+          source_date: '2026-12-13',
+          is_modified: true,
+          is_chosen: true,
+        },
+      ],
+      null,
+    )
+    demoDecidePr(prId, 'approved')
+    // PO terbuka: 5 x 90.000 + ongkir 75.000 = 525.000 vs acuan 500.000 -> hemat = -25.000
+    const poId = demoIssuePo(prId, {
+      date: '2026-12-13',
+      eta_date: '2026-12-15',
+    })
+
+    // Atur pagu kategori menjadi 2.900.000 (< paid 2.565.000 + committed 525.000 = 3.090.000 -> overBudget)
+    expect(() =>
+      demoUpsertProcurementBudget(DEMO_BUSINESS_WS_ID, {
+        category_name: '   ',
+        budget_amount: 1000000,
+      }),
+    ).toThrow(/wajib diisi/i)
+    expect(() =>
+      demoUpsertProcurementBudget(DEMO_BUSINESS_WS_ID, {
+        category_name: 'Pupuk & Bibit',
+        budget_amount: -5000,
+      }),
+    ).toThrow(/tidak boleh negatif/i)
+    demoUpsertProcurementBudget(DEMO_BUSINESS_WS_ID, {
+      category_name: 'Pupuk & Bibit',
+      budget_amount: 2900000,
+    })
+
+    // Terima telat 1 hari (date 2026-12-16 > eta 2026-12-15) -> ketepatan kirim turun dari 100%
+    demoCreateGrn(poId, {
+      date: '2026-12-16',
+      qty_received: 5,
+      qty_rejected: 0,
+    })
+
+    const proc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    const m = calcProcurementMetrics({
+      vendors: proc.vendors,
+      items: proc.items,
+      pos: proc.pos,
+      grns: proc.grns,
+      vendorInvoices: proc.vendorInvoices,
+      vendorPayments: proc.vendorPayments,
+      budgets: proc.budgets,
+      budgetYear: 2026,
+    })
+
+    // Hemat = 210.000 (seed) - 25.000 (PO baru dgn ongkir) = 185.000
+    expect(m.totalSavings).toBe(185000)
+    // Open commitment = 2.960.000 (seed) + 525.000 (termasuk ongkir 75.000) = 3.485.000
+    expect(m.openCommitment).toBe(3485000)
+    // On time = 3 dari 4 GRN = 75%
+    expect(m.onTimeGrns).toBe(3)
+    expect(m.totalGrns).toBe(4)
+    expect(m.onTimePct).toBe(75)
+
+    const pupukBudget = m.budgetRows.find((b) => b.category === 'Pupuk & Bibit')!
+    expect(pupukBudget.budget).toBe(2900000)
+    expect(pupukBudget.used).toBe(3090000)
+    expect(pupukBudget.overBudget).toBe(true)
+  })
+
+  it('anggaran kategori hanya menghitung pemakaian & komitmen PO tahun berjalan sedangkan kartu lain tetap', () => {
+    const proc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
+    const base = calcProcurementMetrics({
+      vendors: proc.vendors,
+      items: proc.items,
+      pos: proc.pos,
+      grns: proc.grns,
+      vendorInvoices: proc.vendorInvoices,
+      vendorPayments: proc.vendorPayments,
+      budgets: proc.budgets,
+      budgetYear: 2026,
+    })
+    const refPrice = proc.items.find(
+      (it) => it.id === proc.pos[0].item_id,
+    )!.ref_price
+    // Tambah 2 PO tahun sebelumnya (2025) di kategori barang proc.pos[0] ("Pupuk & Bibit"):
+    // 1) PO 2025 sudah dibayar penuh Rp1.000.000
+    // 2) PO 2025 belum dibayar / komitmen terbuka Rp400.000
+    const oldPaidPo = {
+      ...proc.pos[0],
+      id: 'PO-2025-901',
+      pr_id: 'PR-2025-901',
+      date: '2025-11-10',
+      eta_date: '2025-11-15',
+      qty_ordered: 10,
+      unit_price: 100000,
+      shipping: 0,
+      total_amount: 1000000,
+      closed_short: false,
+      voided_at: null,
+    }
+    const oldOpenPo = {
+      ...proc.pos[0],
+      id: 'PO-2025-902',
+      pr_id: 'PR-2025-902',
+      date: '2025-12-01',
+      eta_date: '2025-12-10',
+      qty_ordered: 5,
+      unit_price: 80000,
+      shipping: 0,
+      total_amount: 400000,
+      closed_short: false,
+      voided_at: null,
+    }
+    const oldGrn = {
+      ...proc.grns[0],
+      id: 'GRN-2025-901',
+      number: 'GRN-2025-901',
+      po_id: 'PO-2025-901',
+      date: '2025-11-14',
+      qty_received: 10,
+      qty_rejected: 0,
+      note: null,
+      voided_at: null,
+      void_reason: null,
+    }
+    const oldInv = {
+      ...proc.vendorInvoices[0],
+      id: 'INV-2025-901',
+      po_id: 'PO-2025-901',
+      invoice_number: 'INV-OLD-1',
+      date: '2025-11-15',
+      qty_billed: 10,
+      unit_price: 100000,
+      shipping: 0,
+      total_amount: 1000000,
+      resolution: 'none' as const,
+      resolution_reason: null,
+      resolved_at: null,
+      voided_at: null,
+      void_reason: null,
+    }
+    const oldPay = {
+      ...proc.vendorPayments[0],
+      id: 'PAY-2025-901',
+      number: 'PAY-2025-901',
+      po_id: 'PO-2025-901',
+      vendor_invoice_id: 'INV-2025-901',
+      transaction_id: null,
+      date: '2025-11-20',
+      amount: 1000000,
+      payment_method: 'transfer' as const,
+      note: null,
+      voided_at: null,
+      void_reason: null,
+    }
+
+    const m = calcProcurementMetrics({
+      vendors: proc.vendors,
+      items: proc.items,
+      pos: [...proc.pos, oldPaidPo, oldOpenPo],
+      grns: [...proc.grns, oldGrn],
+      vendorInvoices: [...proc.vendorInvoices, oldInv],
+      vendorPayments: [...proc.vendorPayments, oldPay],
+      budgets: proc.budgets,
+      budgetYear: 2026,
+    })
+
+    expect(m.budgetYear).toBe(2026)
+
+    // Anggaran kategori tahun 2026: PO 2025 tidak ikut dihitung
+    const pupukBudget = m.budgetRows.find((b) => b.category === 'Pupuk & Bibit')!
+    expect(pupukBudget.paid).toBe(2565000)
+    expect(pupukBudget.committed).toBe(0)
+    expect(pupukBudget.used).toBe(2565000)
+
+    // Kartu lain tetap menghitung seluruh PO (termasuk tahun 2025)
+    expect(m.totalPaid).toBe(base.totalPaid + 1000000)
+    expect(m.openCommitment).toBe(base.openCommitment + 400000)
+    expect(m.totalSavings).toBe(
+      base.totalSavings + (refPrice * 10 - 1000000) + (refPrice * 5 - 400000),
+    )
+    const baseVendorSpend = base.vendorSpend.find(
+      (v) => v.vendorId === oldPaidPo.vendor_id,
+    )!
+    const vSpend = m.vendorSpend.find((v) => v.vendorId === oldPaidPo.vendor_id)!
+    expect(vSpend.paidAmount).toBe(baseVendorSpend.paidAmount + 1000000)
+    expect(vSpend.committedAmount).toBe(
+      baseVendorSpend.committedAmount + 400000,
+    )
   })
 })

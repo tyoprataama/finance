@@ -12,6 +12,8 @@ import type {
   GoodsReceiptInput,
   PaymentMethod,
   PrApprovalStatus,
+  ProcurementBudget,
+  ProcurementBudgetInput,
   ProcItem,
   ProcItemInput,
   PurchaseOrder,
@@ -426,6 +428,7 @@ interface DemoProcurementState {
   grns: GoodsReceipt[]
   vendorInvoices: VendorInvoice[]
   vendorPayments: VendorPayment[]
+  budgets: ProcurementBudget[]
 }
 
 function initialDemoProcurement(): DemoProcurementState {
@@ -1011,6 +1014,36 @@ function initialDemoProcurement(): DemoProcurementState {
     },
   ]
 
+  const budgets: ProcurementBudget[] = [
+    {
+      id: 'BUD-1',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      category_name: 'Pupuk & Bibit',
+      budget_amount: 6000000,
+      created_at: ts,
+      updated_at: ts,
+    },
+    {
+      id: 'BUD-2',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      category_name: 'Alat Pertanian',
+      budget_amount: 3000000,
+      created_at: ts,
+      updated_at: ts,
+    },
+    {
+      id: 'BUD-3',
+      workspace_id: ws,
+      user_id: 'demo-user',
+      category_name: 'Pestisida & Obat',
+      budget_amount: 1500000,
+      created_at: ts,
+      updated_at: ts,
+    },
+  ]
+
   return {
     vendors,
     items,
@@ -1022,6 +1055,7 @@ function initialDemoProcurement(): DemoProcurementState {
     grns,
     vendorInvoices,
     vendorPayments,
+    budgets,
   }
 }
 
@@ -1538,6 +1572,7 @@ export function getDemoProcurement(workspaceId: string): DemoProcurementState {
       grns: [],
       vendorInvoices: [],
       vendorPayments: [],
+      budgets: [],
     }
   }
   return {
@@ -1554,6 +1589,7 @@ export function getDemoProcurement(workspaceId: string): DemoProcurementState {
     grns: [...procurement.grns],
     vendorInvoices: [...procurement.vendorInvoices],
     vendorPayments: [...procurement.vendorPayments],
+    budgets: procurement.budgets.map((b) => ({ ...b })),
   }
 }
 
@@ -2574,6 +2610,56 @@ export function demoVoidVendorPayment(paymentId: string, reason: string): void {
     ),
   }
   emit()
+}
+
+export function demoUpsertProcurementBudget(
+  workspaceId: string,
+  input: ProcurementBudgetInput,
+): string {
+  const ws = workspaces.find((w) => w.id === workspaceId)
+  if (!ws || ws.kind !== 'business') {
+    throw new Error('Pagu pengadaan hanya berlaku di buku Bisnis.')
+  }
+  const cat = input.category_name.trim()
+  if (!cat) throw new Error('Nama kategori anggaran wajib diisi.')
+  const amount = Math.round(Number(input.budget_amount) || 0)
+  if (!Number.isFinite(amount) || amount < 0) {
+    throw new Error('Pagu anggaran tidak boleh negatif.')
+  }
+
+  const nowIso = new Date().toISOString()
+  const existing = procurement.budgets.find(
+    (b) => b.workspace_id === workspaceId && b.category_name === cat,
+  )
+  if (existing) {
+    procurement = {
+      ...procurement,
+      budgets: procurement.budgets.map((b) =>
+        b.id === existing.id
+          ? { ...b, budget_amount: amount, updated_at: nowIso }
+          : b,
+      ),
+    }
+    emit()
+    return existing.id
+  }
+
+  const id = uid()
+  const created: ProcurementBudget = {
+    id,
+    workspace_id: workspaceId,
+    user_id: 'demo-user',
+    category_name: cat,
+    budget_amount: amount,
+    created_at: nowIso,
+    updated_at: nowIso,
+  }
+  procurement = {
+    ...procurement,
+    budgets: [...procurement.budgets, created],
+  }
+  emit()
+  return id
 }
 
 export type { WorkspaceKind, DocType }

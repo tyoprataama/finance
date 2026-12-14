@@ -17,6 +17,7 @@ import {
   HelpCircle,
   Loader2,
   ClipboardList,
+  BarChart3,
   Users,
   Package,
 } from 'lucide-react'
@@ -66,6 +67,7 @@ const PAGE_TITLES: Record<string, string> = {
   '/nota': 'Nota & Invoice',
   '/kategori': 'Kategori',
   '/usaha': 'Profil Usaha',
+  '/pengadaan/ringkasan': 'Ringkasan',
   '/pengadaan': 'Pengadaan',
   '/vendor': 'Vendor',
   '/barang': 'Barang',
@@ -268,11 +270,24 @@ function AppShellInner() {
               <SidebarGroupContent>
                 <SidebarMenu>
                   {[
-                    { to: '/pengadaan', label: 'Pengadaan', icon: ClipboardList },
-                    { to: '/vendor', label: 'Vendor', icon: Users },
-                    { to: '/barang', label: 'Barang', icon: Package },
+                    {
+                      to: '/pengadaan/ringkasan',
+                      label: 'Ringkasan',
+                      icon: BarChart3,
+                      end: true,
+                    },
+                    {
+                      to: '/pengadaan',
+                      label: 'Pengadaan',
+                      icon: ClipboardList,
+                      end: true,
+                    },
+                    { to: '/vendor', label: 'Vendor', icon: Users, end: false },
+                    { to: '/barang', label: 'Barang', icon: Package, end: false },
                   ].map((item) => {
-                    const active = location.pathname.startsWith(item.to)
+                    const active = item.end
+                      ? location.pathname === item.to
+                      : location.pathname.startsWith(item.to)
                     return (
                       <SidebarMenuItem key={item.to}>
                         <SidebarMenuButton
@@ -280,7 +295,7 @@ function AppShellInner() {
                           isActive={active}
                           onClick={() => setOpenMobile(false)}
                         >
-                          <NavLink to={item.to}>
+                          <NavLink to={item.to} end={item.end}>
                             <item.icon className="h-4 w-4" />
                             <span>{item.label}</span>
                           </NavLink>
@@ -504,7 +519,7 @@ function AppShellInner() {
                 id="biz-setup-name"
                 value={bizName}
                 onChange={(e) => setBizName(e.target.value)}
-                placeholder="mis. CV Tani Makmur Sejahtera"
+                placeholder="mis. Toko Maju Jaya"
               />
             </div>
             <div className="space-y-1.5">

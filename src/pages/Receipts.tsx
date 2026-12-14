@@ -420,22 +420,22 @@ export default function ReceiptsPage() {
 
       {/* KPI mobile */}
       <Card className="p-4 md:hidden">
-        <div className="grid grid-cols-3 gap-2">
-          <div>
+        <div className="grid grid-cols-[auto_minmax(0,1fr)_minmax(0,1fr)] gap-3">
+          <div className="min-w-0">
             <p className="text-xs text-muted-foreground">Dokumen</p>
-            <p className="text-base font-bold tabular-nums">
+            <p className="text-sm font-bold leading-snug tabular-nums">
               {activeReceipts.length}
             </p>
           </div>
-          <div>
+          <div className="min-w-0">
             <p className="text-xs text-muted-foreground">Lunas</p>
-            <p className="truncate text-sm font-bold tabular-nums text-income-foreground">
+            <p className="break-words text-xs font-bold leading-snug tabular-nums text-income-foreground">
               {fmtIn(paidTotal)}
             </p>
           </div>
-          <div>
+          <div className="min-w-0">
             <p className="text-xs text-muted-foreground">Piutang</p>
-            <p className="truncate text-sm font-bold tabular-nums text-warning">
+            <p className="break-words text-xs font-bold leading-snug tabular-nums text-warning">
               {formatIDR(unpaidTotal)}
             </p>
           </div>

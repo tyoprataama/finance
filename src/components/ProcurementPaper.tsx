@@ -72,7 +72,7 @@ export function PurchaseOrderPaper({
           </div>
         </div>
 
-        <div className="mt-4">
+        <div className="mt-4 overflow-x-auto print:overflow-visible">
           <table className="w-full border-collapse text-left text-[12px]">
             <thead>
               <tr className="border-y border-neutral-300 bg-neutral-50 text-[11px] font-semibold uppercase text-neutral-600">
@@ -238,7 +238,7 @@ export function ApprovalSheetPaper({
           </span>
         </div>
 
-        <div className="mt-4">
+        <div className="mt-4 overflow-x-auto print:overflow-visible">
           <table className="w-full border-collapse text-left text-[12px]">
             <thead>
               <tr className="border-y border-neutral-300 bg-neutral-50 text-[11px] font-semibold uppercase text-neutral-600">

@@ -100,8 +100,9 @@ export default function ItemsPage() {
   )
 
   const categoryChoices = useMemo(() => {
-    const names = new Set<string>(DEFAULT_CATEGORIES)
+    const names = new Set<string>()
     expenseCategories.forEach((c) => names.add(c.name))
+    DEFAULT_CATEGORIES.forEach((c) => names.add(c))
     return [...names]
   }, [expenseCategories])
 

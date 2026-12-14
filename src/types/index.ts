@@ -442,3 +442,19 @@ export interface VendorPaymentInput {
   payment_method: PaymentMethod
   note?: string | null
 }
+
+// ---------- Fase 5: Pagu Anggaran Pengadaan ----------
+export interface ProcurementBudget {
+  id: string
+  workspace_id: string
+  user_id: string
+  category_name: string
+  budget_amount: number
+  created_at: string
+  updated_at: string
+}
+
+export interface ProcurementBudgetInput {
+  category_name: string
+  budget_amount: number
+}

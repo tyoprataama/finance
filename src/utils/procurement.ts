@@ -1,6 +1,7 @@
 import type {
   GoodsReceipt,
   GoodsReceiptInput,
+  ProcurementBudget,
   ProcurementStage,
   ProcItem,
   PurchaseOrder,
@@ -1117,4 +1118,246 @@ export function nextPoNumber(
     candidate = formatPoNumber(format, seq, cleanDate)
   }
   return candidate
+}
+
+// ---------- Fase 5: Ringkasan Pengadaan & Pagu Anggaran ----------
+
+export interface VendorOnTimeStats {
+  totalGrns: number
+  onTimeGrns: number
+  pct: number | null
+}
+
+export interface VendorSpendRow {
+  vendorId: string
+  name: string
+  paidAmount: number
+  committedAmount: number
+  onTime: VendorOnTimeStats
+}
+
+export interface ProcurementBudgetRow {
+  category: string
+  budget: number
+  paid: number
+  committed: number
+  used: number
+  pctUsed: number
+  overBudget: boolean
+}
+
+export interface ProcurementMetrics {
+  budgetYear: number
+  totalPaid: number
+  totalGrns: number
+  onTimeGrns: number
+  onTimePct: number | null
+  totalSavings: number
+  openCommitment: number
+  totalBudget: number
+  vendorSpend: VendorSpendRow[]
+  budgetRows: ProcurementBudgetRow[]
+}
+
+/**
+ * Ketepatan kirim vendor: GRN aktif dengan tanggal <= target tiba PO (`eta_date`).
+ */
+export function calcVendorOnTime(
+  vendorId: string,
+  pos: PurchaseOrder[],
+  grns: GoodsReceipt[],
+): VendorOnTimeStats {
+  const activePos = pos.filter((p) => p.vendor_id === vendorId && !p.voided_at)
+  let totalGrns = 0
+  let onTimeGrns = 0
+  for (const po of activePos) {
+    for (const g of getPoActiveGrns(po.id, grns)) {
+      totalGrns += 1
+      if (g.date <= po.eta_date) onTimeGrns += 1
+    }
+  }
+  return {
+    totalGrns,
+    onTimeGrns,
+    pct: totalGrns > 0 ? Math.round((onTimeGrns / totalGrns) * 100) : null,
+  }
+}
+
+/**
+ * Menghitung metrik Ringkasan Pengadaan:
+ * - Sudah dibayar (total pembayaran aktif)
+ * - Hemat vs acuan (selalu memasukkan ongkir sekali per PO; untuk PO dibayar memakai nilai aktual dibayar)
+ * - Ketepatan kirim (GRN aktif <= ETA PO)
+ * - Belanja & komitmen per vendor
+ * - Pemakaian anggaran & komitmen terbuka per kategori barang
+ */
+export function calcProcurementMetrics(input: {
+  vendors: Vendor[]
+  items: ProcItem[]
+  pos: PurchaseOrder[]
+  grns: GoodsReceipt[]
+  vendorInvoices: VendorInvoice[]
+  vendorPayments: VendorPayment[]
+  budgets: ProcurementBudget[]
+  budgetYear?: number
+}): ProcurementMetrics {
+  const {
+    vendors,
+    items,
+    pos,
+    grns,
+    vendorInvoices,
+    vendorPayments,
+    budgets,
+    budgetYear,
+  } = input
+  const resolvedBudgetYear = Number.isInteger(budgetYear)
+    ? (budgetYear as number)
+    : new Date().getFullYear()
+  const yearPrefix = `${resolvedBudgetYear}-`
+  const activePos = pos.filter((p) => !p.voided_at)
+  const activePays = vendorPayments.filter((p) => !p.voided_at)
+  const activeInvs = vendorInvoices.filter((v) => !v.voided_at)
+  const itemById = new Map(items.map((it) => [it.id, it]))
+
+  const totalPaid = activePays.reduce(
+    (s, p) => s + Math.round(Number(p.amount) || 0),
+    0,
+  )
+
+  let totalGrns = 0
+  let onTimeGrns = 0
+  for (const po of activePos) {
+    for (const g of getPoActiveGrns(po.id, grns)) {
+      totalGrns += 1
+      if (g.date <= po.eta_date) onTimeGrns += 1
+    }
+  }
+  const onTimePct =
+    totalGrns > 0 ? Math.round((onTimeGrns / totalGrns) * 100) : null
+
+  let totalSavings = 0
+  for (const po of activePos) {
+    const item = itemById.get(po.item_id)
+    if (!item) continue
+    const pay = activePays.find((p) => p.po_id === po.id)
+    const inv = activeInvs.find((v) => v.po_id === po.id)
+    if (pay && inv) {
+      totalSavings +=
+        calcLineAmount(inv.qty_billed, item.ref_price) -
+        Math.round(Number(pay.amount) || 0)
+    } else {
+      const effQty = po.closed_short
+        ? getPoReceivedQty(po.id, grns)
+        : Number(po.qty_ordered)
+      totalSavings += calcSavingsVsRef(
+        effQty,
+        po.unit_price,
+        po.shipping,
+        item.ref_price,
+      )
+    }
+  }
+
+  const poOpenAmount = (po: PurchaseOrder): number => {
+    const effQty = po.closed_short
+      ? getPoReceivedQty(po.id, grns)
+      : Number(po.qty_ordered)
+    return effQty > 0 ? calcQuoteTotal(effQty, po.unit_price, po.shipping) : 0
+  }
+
+  const openCommitment = activePos.reduce((s, po) => {
+    if (activePays.some((p) => p.po_id === po.id)) return s
+    return s + poOpenAmount(po)
+  }, 0)
+
+  const vendorSpend: VendorSpendRow[] = vendors
+    .filter((v) => !v.archived_at)
+    .map((v) => {
+      const paidAmount = activePays.reduce((s, p) => {
+        const po = activePos.find((x) => x.id === p.po_id)
+        return s + (po && po.vendor_id === v.id ? Math.round(Number(p.amount) || 0) : 0)
+      }, 0)
+      const committedAmount = activePos.reduce((s, po) => {
+        if (po.vendor_id !== v.id) return s
+        if (activePays.some((p) => p.po_id === po.id)) return s
+        return s + poOpenAmount(po)
+      }, 0)
+      return {
+        vendorId: v.id,
+        name: v.name,
+        paidAmount,
+        committedAmount,
+        onTime: calcVendorOnTime(v.id, activePos, grns),
+      }
+    })
+    .sort((a, b) => {
+      if (b.paidAmount !== a.paidAmount) return b.paidAmount - a.paidAmount
+      if (b.committedAmount !== a.committedAmount) {
+        return b.committedAmount - a.committedAmount
+      }
+      return a.name.localeCompare(b.name, 'id')
+    })
+
+  const budgetMap = new Map<string, number>()
+  for (const b of budgets) {
+    const name = b.category_name.trim()
+    if (name) budgetMap.set(name, Math.max(0, Math.round(Number(b.budget_amount) || 0)))
+  }
+
+  const yearActivePos = activePos.filter((p) =>
+    (p.date || '').startsWith(yearPrefix),
+  )
+  const yearPoById = new Map(yearActivePos.map((p) => [p.id, p]))
+
+  const categoryOrder: string[] = []
+  const seenCat = new Set<string>()
+  const pushCat = (name: string | null | undefined) => {
+    const clean = name?.trim()
+    if (!clean || seenCat.has(clean)) return
+    seenCat.add(clean)
+    categoryOrder.push(clean)
+  }
+  for (const b of budgets) pushCat(b.category_name)
+  for (const it of items) {
+    if (!it.archived_at) pushCat(it.category_name)
+  }
+  for (const po of yearActivePos) {
+    const it = itemById.get(po.item_id)
+    if (it) pushCat(it.category_name)
+  }
+
+  const budgetRows: ProcurementBudgetRow[] = categoryOrder.map((category) => {
+    const budget = budgetMap.get(category) ?? 0
+    const paid = activePays.reduce((s, p) => {
+      const po = yearPoById.get(p.po_id)
+      const it = po ? itemById.get(po.item_id) : undefined
+      return s + (it && it.category_name === category ? Math.round(Number(p.amount) || 0) : 0)
+    }, 0)
+    const committed = yearActivePos.reduce((s, po) => {
+      if (activePays.some((p) => p.po_id === po.id)) return s
+      const it = itemById.get(po.item_id)
+      return s + (it && it.category_name === category ? poOpenAmount(po) : 0)
+    }, 0)
+    const used = paid + committed
+    const pctUsed =
+      budget > 0 ? Math.min(100, Math.round((used / budget) * 100)) : 0
+    const overBudget = budget > 0 && used > budget
+    return { category, budget, paid, committed, used, pctUsed, overBudget }
+  })
+
+  const totalBudget = budgetRows.reduce((s, b) => s + b.budget, 0)
+
+  return {
+    budgetYear: resolvedBudgetYear,
+    totalPaid,
+    totalGrns,
+    onTimeGrns,
+    onTimePct,
+    totalSavings,
+    openCommitment,
+    totalBudget,
+    vendorSpend,
+    budgetRows,
+  }
 }

@@ -473,7 +473,7 @@ export default function VendorsPage() {
                   setVName(e.target.value)
                   if (vErr) setVErr(null)
                 }}
-                placeholder="mis. CV Agro Mandiri"
+                placeholder="mis. CV Pemasok Utama"
               />
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -492,7 +492,7 @@ export default function VendorsPage() {
                   id="v-city"
                   value={vCity}
                   onChange={(e) => setVCity(e.target.value)}
-                  placeholder="mis. Subang"
+                  placeholder="mis. Kota domisili"
                 />
               </div>
             </div>

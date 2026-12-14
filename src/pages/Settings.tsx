@@ -93,10 +93,10 @@ export default function SettingsPage() {
                 </Button>
               </div>
 
-              <div className="flex items-center justify-between gap-3 border-t border-border pt-4">
-                <div className="min-w-0">
+              <div className="flex items-start justify-between gap-3 border-t border-border pt-4">
+                <div className="min-w-0 flex-1">
                   <p className="text-sm font-medium">Buku aktif</p>
-                  <p className="truncate text-xs text-muted-foreground">
+                  <p className="break-words text-xs leading-snug text-muted-foreground [overflow-wrap:anywhere]">
                     {isBusiness
                       ? activeWorkspace?.name || 'Buku Bisnis'
                       : 'Pribadi'}
@@ -106,6 +106,7 @@ export default function SettingsPage() {
                   type="button"
                   variant="outline"
                   size="sm"
+                  className="shrink-0"
                   onClick={() => void handleSwitchOrActivate()}
                 >
                   <ArrowRightLeft className="h-4 w-4" />
@@ -117,10 +118,10 @@ export default function SettingsPage() {
                 </Button>
               </div>
 
-              <div className="flex items-center justify-between gap-3 border-t border-border pt-4">
-                <div className="min-w-0">
+              <div className="flex items-start justify-between gap-3 border-t border-border pt-4">
+                <div className="min-w-0 flex-1">
                   <p className="text-sm font-medium">Sesi aktif</p>
-                  <p className="truncate text-xs text-muted-foreground">
+                  <p className="break-words text-xs leading-snug text-muted-foreground [overflow-wrap:anywhere]">
                     {demo
                       ? 'Mode Demo (data contoh lokal)'
                       : user?.email ?? 'Terhubung'}
@@ -131,7 +132,7 @@ export default function SettingsPage() {
                   variant="outline"
                   size="sm"
                   onClick={handleLogout}
-                  className="text-expense-foreground hover:bg-expense-muted"
+                  className="shrink-0 text-expense-foreground hover:bg-expense-muted"
                 >
                   <LogOut className="h-4 w-4" />
                   {demo ? 'Keluar Demo' : 'Keluar'}

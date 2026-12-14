@@ -3,7 +3,7 @@ import { Loader2 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useFinanceData } from '@/context/FinanceDataContext'
 import type { DocType, Workspace } from '@/types'
-import { todayISO } from '@/utils/format'
+import { shiftDateISO, todayISO } from '@/utils/format'
 import {
   DEFAULT_PO_NUMBER_FORMAT,
   formatPoNumber,
@@ -100,15 +100,21 @@ export default function BusinessProfilePage() {
     signatory_title: signatoryTitle || null,
   }
 
+  const sampleToday = todayISO()
+  const sampleYyyy = sampleToday.slice(0, 4)
+  const sampleYyMm = `${sampleToday.slice(2, 4)}${sampleToday.slice(5, 7)}`
   const baseSample =
     receipts.find((r) => r.doc_type === defaultDoc && !r.voided_at) ??
     receipts[0] ?? {
-      number: defaultDoc === 'invoice' ? 'INV/2026/12/001' : 'NT-2612-001',
+      number:
+        defaultDoc === 'invoice'
+          ? `INV/${sampleYyyy}/${sampleToday.slice(5, 7)}/001`
+          : `NT-${sampleYyMm}-001`,
       doc_type: defaultDoc,
-      date: '2026-12-12',
-      due_date: '2026-12-26',
+      date: sampleToday,
+      due_date: shiftDateISO(sampleToday, 14),
       customer_name: 'Pelanggan Contoh',
-      customer_address: 'Jl. Contoh No. 1',
+      customer_address: 'Alamat pelanggan',
       customer_tax_id: null,
       payment_method: 'transfer' as const,
       status: 'unpaid' as const,
