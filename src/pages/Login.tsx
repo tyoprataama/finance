@@ -1,4 +1,5 @@
 import { useState, type FormEvent } from 'react'
+import { Link } from 'react-router-dom'
 import { Wallet, Loader2, Eye, Sun, Moon } from 'lucide-react'
 import { motion } from 'framer-motion'
 import { ALLOW_SIGNUP, useAuth } from '@/context/AuthContext'
@@ -62,14 +63,18 @@ export default function Login() {
       >
         <Card className="space-y-5 p-6">
           <div className="flex items-center justify-between gap-3">
-            <div className="flex items-center gap-2">
+            <Link
+              to="/"
+              className="flex items-center gap-2 rounded-md focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring"
+              aria-label="Kembali ke beranda KeuanganKu"
+            >
               <span className="grid h-7 w-7 place-items-center rounded-md bg-primary text-primary-foreground">
                 <Wallet className="h-4 w-4" />
               </span>
               <span className="text-sm font-bold tracking-tight">
                 KeuanganKu
               </span>
-            </div>
+            </Link>
             <Button
               type="button"
               variant="outline"
