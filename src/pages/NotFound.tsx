@@ -4,7 +4,7 @@ import { Button } from '@/components/ui/button'
 
 export default function NotFoundPage() {
   return (
-    <main className="grid min-h-[75vh] place-items-center bg-background px-4 py-12 text-center text-foreground">
+    <main className="bg-main-grid grid min-h-[75vh] place-items-center bg-background px-4 py-12 text-center text-foreground">
       <section className="w-full max-w-md space-y-4">
         <div className="mx-auto grid h-14 w-14 place-items-center rounded-xl border border-border bg-card text-primary">
           <SearchX className="h-7 w-7" strokeWidth={1.7} />
@@ -12,7 +12,7 @@ export default function NotFoundPage() {
         <p className="text-xs font-semibold uppercase tracking-widest text-primary">
           Error 404
         </p>
-        <h1 className="text-[22px] font-bold tracking-tight">
+        <h1 className="text-[22px] font-bold">
           Halaman tidak ditemukan
         </h1>
         <p className="text-sm text-muted-foreground">

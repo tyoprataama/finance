@@ -15,15 +15,15 @@ interface HelpDialogProps {
 
 const TERMS = [
   {
-    title: 'Buku Pribadi & Bisnis',
-    desc: 'Keuangan pribadi dan pembukuan usaha dipisahkan sepenuhnya per buku (transaksi, kategori, saldo awal, dan nota terpisah).',
+    title: 'Saku Pribadi & Bisnis',
+    desc: 'Keuangan pribadi dan pembukuan usaha dipisahkan sepenuhnya per saku (transaksi, kategori, saldo awal, dan nota terpisah).',
   },
   {
     title: 'Dashboard & Catat Cepat',
     desc: 'Ringkasan pemasukan, pengeluaran, grafik perbandingan, serta form cepat mencatat transaksi harian lengkap dengan tombol Urungkan.',
   },
   {
-    title: 'Nota & Invoice (Buku Bisnis)',
+    title: 'Nota & Invoice (Saku Bisnis)',
     desc: 'Buat Struk Thermal atau Invoice A4 siap cetak. Nota Lunas otomatis mencatat pemasukan; membatalkan nota juga membatalkan transaksinya.',
   },
   {
@@ -31,7 +31,7 @@ const TERMS = [
     desc: 'Mengatur kop dokumen, rekening bank, penanda tangan, ukuran kertas struk (58/80 mm), serta status PKP untuk PPN invoice.',
   },
   {
-    title: 'Pengadaan, Vendor & Barang (Buku Bisnis)',
+    title: 'Pengadaan, Vendor & Barang (Saku Bisnis)',
     desc: 'Alur 3 tahap: 1 Permintaan (PR) → 2 Penawaran (bandingkan dari daftar harga vendor, wajib alasan jika bukan termurah, disetujui/ditolak) → 3 Pesanan (terbitkan & cetak PO).',
   },
   {

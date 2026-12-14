@@ -63,7 +63,7 @@ export function useCategories(workspaceId: string | undefined) {
   }, [load, demo, wsId])
 
   async function addCategory(input: CategoryInput): Promise<string | null> {
-    if (!wsId) return 'Buku belum siap'
+    if (!wsId) return 'Saku belum siap'
     if (demo) {
       demoAddCategory(input, wsId)
       return null

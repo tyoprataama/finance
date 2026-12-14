@@ -241,7 +241,7 @@ export default function ImportExportPage() {
   return (
     <div className="space-y-4">
       <FadeIn>
-        <h1 className="hidden text-[22px] font-bold tracking-tight md:block">
+        <h1 className="hidden text-[22px] font-bold md:block">
           Impor / Ekspor
         </h1>
       </FadeIn>

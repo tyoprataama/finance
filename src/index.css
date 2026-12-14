@@ -4,98 +4,92 @@
 
 @layer base {
   :root {
-    --background: 30 9% 96%;
-    --foreground: 0 0% 10%;
-    --card: 0 0% 100%;
-    --card-foreground: 0 0% 10%;
-    --popover: 0 0% 100%;
-    --popover-foreground: 0 0% 10%;
-    --primary: 209 100% 39%;
-    --primary-foreground: 0 0% 100%;
-    --secondary: 208 92% 95%;
-    --secondary-foreground: 210 100% 33%;
-    --muted: 40 10% 93%;
-    --muted-foreground: 30 5% 35%;
-    --accent: 30 6% 93%;
-    --accent-foreground: 0 0% 10%;
-    --destructive: 3 66% 43%;
-    --destructive-foreground: 0 0% 100%;
-    --border: 30 5% 89%;
-    --input: 30 5% 80%;
-    --ring: 209 100% 39%;
-    --radius: 0.5rem;
-
-    --sidebar-background: 60 11% 98%;
-    --sidebar-foreground: 0 0% 10%;
-    --sidebar-primary: 209 100% 39%;
-    --sidebar-primary-foreground: 0 0% 100%;
-    --sidebar-accent: 208 92% 95%;
-    --sidebar-accent-foreground: 210 100% 33%;
-    --sidebar-border: 30 5% 89%;
-    --sidebar-ring: 209 100% 39%;
-
-    --income: 169 71% 36%;
-    --income-foreground: 168 75% 24%;
-    --income-muted: 167 44% 94%;
-    --expense: 10 67% 61%;
-    --expense-foreground: 9 64% 40%;
-    --expense-muted: 9 77% 95%;
-    --warning: 32 100% 25%;
-    --warning-muted: 36 93% 94%;
-
-    --chart-1: 169 71% 36%;
-    --chart-2: 10 67% 61%;
-    --chart-3: 209 100% 39%;
-    --chart-4: 32 80% 50%;
-    --chart-5: 270 50% 60%;
+    --background: 100 23% 97.5%;
+    --foreground: 349 47% 11.2%;
+    --card: 0 0% 100.0%;
+    --popover: 0 0% 100.0%;
+    --primary: 349 47% 11.2%;
+    --secondary: 51 95% 84.1%;
+    --muted: 100 10% 94.3%;
+    --accent: 51 95% 84.1%;
+    --destructive: 3 71% 41.0%;
+    --border: 90 3% 87.5%;
+    --input: 15 4% 78.0%;
+    --ring: 250 76% 58.4%;
+    --income: 148 97% 34.9%;
+    --expense: 16 100% 77.6%;
+    --warning: 38 100% 23.9%;
+    --card-foreground: 349 47% 11.2%;
+    --popover-foreground: 349 47% 11.2%;
+    --primary-foreground: 100 23% 97.5%;
+    --secondary-foreground: 349 47% 11.2%;
+    --muted-foreground: 344 7% 40.6%;
+    --accent-foreground: 349 47% 11.2%;
+    --destructive-foreground: 0 0% 100.0%;
+    --sidebar-background: 0 0% 100.0%;
+    --sidebar-foreground: 349 47% 11.2%;
+    --sidebar-primary: 349 47% 11.2%;
+    --sidebar-primary-foreground: 100 23% 97.5%;
+    --sidebar-accent: 51 94% 68.0%;
+    --sidebar-accent-foreground: 349 47% 11.2%;
+    --sidebar-border: 90 3% 87.5%;
+    --sidebar-ring: 250 76% 58.4%;
+    --income-foreground: 150 93% 22.7%;
+    --income-muted: 141 53% 91.6%;
+    --expense-foreground: 13 71% 38.4%;
+    --expense-muted: 17 100% 93.9%;
+    --warning-muted: 51 95% 84.1%;
+    --chart-1: 148 97% 34.9%;
+    --chart-2: 16 100% 69.0%;
+    --chart-3: 250 76% 58.4%;
+    --chart-4: 49 88% 56.5%;
+    --chart-5: 327 100% 65.3%;
+    --radius: 0.75rem;
 
     color-scheme: light;
   }
 
   .dark {
-    --background: 0 0% 10%;
-    --foreground: 0 0% 93%;
-    --card: 0 0% 12.5%;
-    --card-foreground: 0 0% 93%;
-    --popover: 0 0% 14.5%;
-    --popover-foreground: 0 0% 93%;
-    --primary: 210 75% 43%;
-    --primary-foreground: 0 0% 100%;
-    --secondary: 210 39% 20%;
-    --secondary-foreground: 210 100% 77%;
-    --muted: 0 0% 16.5%;
-    --muted-foreground: 48 3% 64%;
-    --accent: 0 0% 17%;
-    --accent-foreground: 0 0% 93%;
-    --destructive: 3 60% 49%;
-    --destructive-foreground: 0 0% 100%;
-    --border: 0 0% 20%;
-    --input: 0 0% 26%;
-    --ring: 210 100% 77%;
-
-    --sidebar-background: 0 0% 11.5%;
-    --sidebar-foreground: 0 0% 93%;
-    --sidebar-primary: 210 75% 43%;
-    --sidebar-primary-foreground: 0 0% 100%;
-    --sidebar-accent: 210 39% 20%;
-    --sidebar-accent-foreground: 210 100% 77%;
-    --sidebar-border: 0 0% 20%;
-    --sidebar-ring: 210 100% 77%;
-
-    --income: 168 60% 41%;
-    --income-foreground: 168 60% 60%;
-    --income-muted: 167 28% 16%;
-    --expense: 12 67% 63%;
-    --expense-foreground: 11 84% 76%;
-    --expense-muted: 9 28% 17%;
-    --warning: 37 83% 65%;
-    --warning-muted: 36 35% 15%;
-
-    --chart-1: 168 60% 41%;
-    --chart-2: 12 67% 63%;
-    --chart-3: 210 75% 43%;
-    --chart-4: 37 83% 65%;
-    --chart-5: 270 55% 68%;
+    --background: 223 41% 6.7%;
+    --foreground: 222 42% 95.3%;
+    --card: 223 37% 11.2%;
+    --popover: 222 35% 13.3%;
+    --primary: 51 94% 68.0%;
+    --secondary: 223 33% 16.9%;
+    --muted: 223 32% 15.1%;
+    --accent: 222 35% 18.6%;
+    --destructive: 4 65% 47.8%;
+    --border: 223 31% 19.8%;
+    --input: 222 30% 28.4%;
+    --ring: 218 100% 78.0%;
+    --income: 147 58% 56.3%;
+    --expense: 15 100% 73.9%;
+    --warning: 51 94% 68.0%;
+    --card-foreground: 222 42% 95.3%;
+    --popover-foreground: 222 42% 95.3%;
+    --primary-foreground: 223 41% 6.7%;
+    --secondary-foreground: 222 42% 95.3%;
+    --muted-foreground: 221 21% 67.3%;
+    --accent-foreground: 222 42% 95.3%;
+    --destructive-foreground: 0 0% 100.0%;
+    --sidebar-background: 224 42% 8.8%;
+    --sidebar-foreground: 222 42% 95.3%;
+    --sidebar-primary: 51 94% 68.0%;
+    --sidebar-primary-foreground: 223 41% 6.7%;
+    --sidebar-accent: 51 94% 68.0%;
+    --sidebar-accent-foreground: 223 41% 6.7%;
+    --sidebar-border: 223 31% 19.8%;
+    --sidebar-ring: 218 100% 78.0%;
+    --income-foreground: 146 63% 69.0%;
+    --income-muted: 166 51% 12.0%;
+    --expense-foreground: 15 100% 80.2%;
+    --expense-muted: 0 30% 15.7%;
+    --warning-muted: 51 39% 12.9%;
+    --chart-1: 147 58% 56.3%;
+    --chart-2: 15 100% 73.9%;
+    --chart-3: 216 100% 71.6%;
+    --chart-4: 51 94% 68.0%;
+    --chart-5: 325 84% 75.1%;
 
     color-scheme: dark;
   }
@@ -127,6 +121,20 @@
   textarea,
   button {
     font-family: inherit;
+  }
+
+  h1,
+  h2 {
+    letter-spacing: -0.03em;
+  }
+}
+
+@layer utilities {
+  .bg-main-grid {
+    background-image:
+      linear-gradient(hsl(var(--border) / 0.35) 1px, transparent 1px),
+      linear-gradient(90deg, hsl(var(--border) / 0.35) 1px, transparent 1px);
+    background-size: 56px 56px;
   }
 }
 
@@ -177,6 +185,11 @@
     color: #111111 !important;
     -webkit-print-color-adjust: exact !important;
     print-color-adjust: exact !important;
+  }
+  main,
+  .bg-main-grid {
+    background: #ffffff !important;
+    background-image: none !important;
   }
   body:has(> .print-only-sheet) > *:not(.print-only-sheet) {
     display: none !important;

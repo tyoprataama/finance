@@ -171,7 +171,7 @@ export default function ProcurementSummaryPage() {
   return (
     <div className="space-y-4">
       <FadeIn className="flex flex-wrap items-center justify-between gap-3">
-        <h1 className="hidden text-[22px] font-bold tracking-tight md:block">
+        <h1 className="hidden text-[22px] font-bold md:block">
           Ringkasan
         </h1>
         <Button type="button" onClick={() => openBudgetModal()}>

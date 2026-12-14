@@ -189,7 +189,7 @@ export default function BusinessProfilePage() {
   return (
     <div className="space-y-4">
       <FadeIn>
-        <h1 className="hidden text-[22px] font-bold tracking-tight md:block">
+        <h1 className="hidden text-[22px] font-bold md:block">
           Profil Usaha
         </h1>
       </FadeIn>
@@ -429,7 +429,7 @@ export default function BusinessProfilePage() {
           <AlertDialogHeader>
             <AlertDialogTitle>Tutup mode bisnis?</AlertDialogTitle>
             <AlertDialogDescription>
-              Buku bisnis beserta transaksi dan notanya tidak dihapus; hanya
+              Saku bisnis beserta transaksi dan notanya tidak dihapus; hanya
               diarsipkan dan bisa diaktifkan kembali kapan saja.
             </AlertDialogDescription>
           </AlertDialogHeader>

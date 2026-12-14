@@ -118,8 +118,8 @@ function AppShellInner() {
   const ThemeIcon = theme === 'dark' ? Sun : Moon
   const pageTitle = PAGE_TITLES[location.pathname] ?? 'KeuanganKu'
   const contextLabel = isBusiness
-    ? activeWorkspace?.name || 'Buku Bisnis'
-    : 'Buku Pribadi'
+    ? activeWorkspace?.name || 'Saku Bisnis'
+    : 'Saku Pribadi'
 
   const navMain = isBusiness
     ? [
@@ -229,7 +229,7 @@ function AppShellInner() {
 
           <p className="truncate px-0.5 text-xs text-muted-foreground">
             {isBusiness
-              ? activeWorkspace?.name || 'Buku Bisnis'
+              ? activeWorkspace?.name || 'Saku Bisnis'
               : demo
                 ? 'Keuangan pribadi'
                 : user?.email ?? 'Keuangan pribadi'}
@@ -347,7 +347,7 @@ function AppShellInner() {
         </SidebarFooter>
       </Sidebar>
 
-      <SidebarInset className="min-w-0">
+      <SidebarInset className="min-w-0 bg-main-grid">
         <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border bg-card/95 px-3 backdrop-blur md:px-6">
           <div className="flex min-w-0 items-center gap-2">
             <SidebarTrigger
@@ -427,7 +427,7 @@ function AppShellInner() {
             type="button"
             variant="default"
             onClick={() => setQuickAddOpen(true)}
-            className="mx-1 h-11 flex-col gap-0.5 rounded-xl bg-primary px-1 py-1 text-[11px] font-semibold leading-tight text-primary-foreground shadow-sm hover:bg-primary/90"
+            className="mx-1 h-11 flex-col gap-0.5 bg-primary px-1 py-1 text-[11px] font-semibold leading-tight text-primary-foreground hover:bg-primary/90"
           >
             <Plus className="h-4 w-4 shrink-0 text-primary-foreground" />
             <span className="max-w-full truncate">Catat</span>
@@ -482,7 +482,7 @@ function AppShellInner() {
           <DialogHeader>
             <DialogTitle>Tambah Transaksi</DialogTitle>
             <DialogDescription>
-              Buku aktif: <b>{contextLabel}</b>
+              Saku aktif: <b>{contextLabel}</b>
             </DialogDescription>
           </DialogHeader>
           <TransactionForm
@@ -508,8 +508,8 @@ function AppShellInner() {
             </DialogTitle>
             <DialogDescription>
               {archivedBusinessWorkspace
-                ? 'Buku bisnis sebelumnya tersimpan aman. Aktifkan lagi untuk melanjutkan.'
-                : 'Pembukuan usaha, nota, dan invoice akan dipisah dari buku pribadi.'}
+                ? 'Saku bisnis sebelumnya tersimpan aman. Aktifkan lagi untuk melanjutkan.'
+                : 'Pembukuan usaha, nota, dan invoice akan dipisah dari saku pribadi.'}
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleActivateBusiness} className="space-y-3">
@@ -546,7 +546,7 @@ function AppShellInner() {
               </Button>
               <Button type="submit" disabled={bizSaving}>
                 {bizSaving && <Loader2 className="h-4 w-4 animate-spin" />}
-                {archivedBusinessWorkspace ? 'Pulihkan Buku Bisnis' : 'Aktifkan'}
+                {archivedBusinessWorkspace ? 'Pulihkan Saku Bisnis' : 'Aktifkan'}
               </Button>
             </DialogFooter>
           </form>

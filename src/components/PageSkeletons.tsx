@@ -23,7 +23,7 @@ export function AppShellSkeleton() {
             <Skeleton className="h-9 w-9 rounded-md" />
           </div>
         </header>
-        <main className="mx-auto w-full max-w-content flex-1 p-4 md:p-6">
+        <main className="bg-main-grid mx-auto w-full max-w-content flex-1 p-4 md:p-6">
           <DashboardSkeleton />
         </main>
       </div>

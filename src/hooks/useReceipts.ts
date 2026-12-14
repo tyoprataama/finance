@@ -81,7 +81,7 @@ export function useReceipts(
     input: ReceiptInput,
   ): Promise<{ id: string | null; error: string | null; warning?: string | null }> {
     if (!workspaceId || !enabled) {
-      return { id: null, error: 'Nota hanya tersedia di buku Bisnis.' }
+      return { id: null, error: 'Nota hanya tersedia di saku Bisnis.' }
     }
     if (demo) {
       try {

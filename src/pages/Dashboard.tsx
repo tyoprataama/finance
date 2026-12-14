@@ -452,7 +452,7 @@ export default function Dashboard() {
     return (
       <div className="space-y-4">
         <div className="hidden items-center justify-between md:flex">
-          <h1 className="text-[22px] font-bold tracking-tight">Dashboard</h1>
+          <h1 className="text-[22px] font-bold">Dashboard</h1>
         </div>
         <Card className="flex flex-col items-center justify-center gap-3 p-10 text-center">
           <p className="text-base font-semibold">Belum ada transaksi</p>
@@ -493,7 +493,7 @@ export default function Dashboard() {
     <div className="space-y-4">
       {/* Header + selector rentang waktu */}
       <FadeIn className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-        <h1 className="hidden text-[22px] font-bold tracking-tight md:block">
+        <h1 className="hidden text-[22px] font-bold md:block">
           Dashboard
         </h1>
         <Tabs

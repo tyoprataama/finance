@@ -69,7 +69,7 @@ export function useOpeningBalances(workspaceId: string | undefined) {
 
   const setOverride = useCallback(
     async (month: string, amount: number | null): Promise<string | null> => {
-      if (!wsId) return 'Buku belum dipilih.'
+      if (!wsId) return 'Saku belum dipilih.'
       if (demo) {
         demoSetOpening(month, amount, wsId)
         return null

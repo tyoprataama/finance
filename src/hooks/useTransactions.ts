@@ -79,7 +79,7 @@ export function useTransactions(workspaceId: string | undefined) {
   async function addTransactionWithId(
     input: TransactionInput,
   ): Promise<{ id: string | null; error: string | null }> {
-    if (!wsId) return { id: null, error: 'Buku belum siap' }
+    if (!wsId) return { id: null, error: 'Saku belum siap' }
     if (demo) {
       const id = demoAddTransaction(input, wsId)
       return { id, error: null }

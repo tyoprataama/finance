@@ -1,5 +1,5 @@
 <!doctype html>
-<html lang="id" class="dark">
+<html lang="id">
   <head>
     <meta charset="UTF-8" />
     <link rel="icon" type="image/svg+xml" href="/favicon.svg" />
@@ -7,15 +7,18 @@
       name="viewport"
       content="width=device-width, initial-scale=1.0, maximum-scale=1.0, viewport-fit=cover"
     />
-    <meta name="theme-color" content="#191919" />
+    <meta name="theme-color" content="#f8faf7" />
     <title>KeuanganKu</title>
     <script>
-      // Set theme before paint to avoid flash. Dark is the default.
+      // Set theme before paint to avoid flash. Light is the default.
       try {
         var saved = localStorage.getItem('keuanganku-theme')
+        var isDark = saved === 'dark'
         var root = document.documentElement
-        if (saved === 'light') root.classList.remove('dark')
-        else root.classList.add('dark')
+        if (isDark) root.classList.add('dark')
+        else root.classList.remove('dark')
+        var meta = document.querySelector('meta[name="theme-color"]')
+        if (meta) meta.setAttribute('content', isDark ? '#0a0e18' : '#f8faf7')
       } catch (e) {}
     </script>
   </head>

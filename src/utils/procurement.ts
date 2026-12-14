@@ -1619,7 +1619,7 @@ export function validateVendorInput(params: {
       valid: false,
       cleanName,
       cleanPhone: null,
-      error: `Nama vendor "${dup.name}" sudah ada di buku ini.`,
+      error: `Nama vendor "${dup.name}" sudah ada di saku ini.`,
     }
   }
   const phoneRes = validateVendorPhone(params.phone)

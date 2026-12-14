@@ -431,7 +431,7 @@ export function useProcurement(
   }, [load, demo, workspaceId, enabled])
 
   async function createVendor(input: VendorInput): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       try {
         demoCreateVendor(workspaceId, input)
@@ -456,7 +456,7 @@ export function useProcurement(
   }
 
   async function updateVendor(id: string, input: VendorInput): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       try {
         demoUpdateVendor(id, input)
@@ -483,7 +483,7 @@ export function useProcurement(
   }
 
   async function archiveVendor(id: string): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       demoArchiveVendor(id)
       return null
@@ -500,7 +500,7 @@ export function useProcurement(
   }
 
   async function restoreVendor(id: string): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       demoRestoreVendor(id)
       return null
@@ -517,7 +517,7 @@ export function useProcurement(
   }
 
   async function upsertVendorPrice(input: VendorPriceInput): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       try {
         demoUpsertVendorPrice(workspaceId, input)
@@ -541,7 +541,7 @@ export function useProcurement(
   }
 
   async function createItem(input: ProcItemInput): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       try {
         demoCreateItem(workspaceId, input)
@@ -586,7 +586,7 @@ export function useProcurement(
     id: string,
     input: Omit<ProcItemInput, 'stock'>,
   ): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       try {
         demoUpdateItem(id, input)
@@ -636,7 +636,7 @@ export function useProcurement(
   }
 
   async function archiveItem(id: string): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       demoArchiveItem(id)
       return null
@@ -653,7 +653,7 @@ export function useProcurement(
   }
 
   async function restoreItem(id: string): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       demoRestoreItem(id)
       return null
@@ -673,7 +673,7 @@ export function useProcurement(
     input: PurchaseRequestInput,
   ): Promise<{ id: string | null; error: string | null }> {
     if (!workspaceId || !enabled) {
-      return { id: null, error: 'Hanya tersedia di buku Bisnis.' }
+      return { id: null, error: 'Hanya tersedia di saku Bisnis.' }
     }
     if (demo) {
       try {
@@ -706,7 +706,7 @@ export function useProcurement(
     quotesInput: QuoteInput[],
     reasonNonCheapest: string | null,
   ): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       try {
         demoSaveQuotes(prId, quotesInput, reasonNonCheapest)
@@ -730,7 +730,7 @@ export function useProcurement(
     decision: Extract<PrApprovalStatus, 'approved' | 'rejected'>,
     note?: string | null,
   ): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       try {
         demoDecidePr(prId, decision, note)
@@ -754,7 +754,7 @@ export function useProcurement(
     input: PurchaseOrderInput,
   ): Promise<{ id: string | null; error: string | null }> {
     if (!workspaceId || !enabled) {
-      return { id: null, error: 'Hanya tersedia di buku Bisnis.' }
+      return { id: null, error: 'Hanya tersedia di saku Bisnis.' }
     }
     if (demo) {
       try {
@@ -780,7 +780,7 @@ export function useProcurement(
   }
 
   async function voidPr(prId: string, reason: string): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       try {
         demoVoidPr(prId, reason)
@@ -799,7 +799,7 @@ export function useProcurement(
   }
 
   async function voidPo(poId: string, reason: string): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       try {
         demoVoidPo(poId, reason)
@@ -822,7 +822,7 @@ export function useProcurement(
     input: GoodsReceiptInput,
   ): Promise<{ id: string | null; error: string | null }> {
     if (!workspaceId || !enabled) {
-      return { id: null, error: 'Hanya tersedia di buku Bisnis.' }
+      return { id: null, error: 'Hanya tersedia di saku Bisnis.' }
     }
     if (demo) {
       try {
@@ -848,7 +848,7 @@ export function useProcurement(
   }
 
   async function voidGrn(grnId: string, reason: string): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       try {
         demoVoidGrn(grnId, reason)
@@ -867,7 +867,7 @@ export function useProcurement(
   }
 
   async function closePoShort(poId: string, reason: string): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       try {
         demoClosePoShort(poId, reason)
@@ -890,7 +890,7 @@ export function useProcurement(
     input: VendorInvoiceInput,
   ): Promise<{ id: string | null; error: string | null }> {
     if (!workspaceId || !enabled) {
-      return { id: null, error: 'Hanya tersedia di buku Bisnis.' }
+      return { id: null, error: 'Hanya tersedia di saku Bisnis.' }
     }
     if (demo) {
       try {
@@ -927,7 +927,7 @@ export function useProcurement(
     >,
     reason: string,
   ): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       try {
         demoResolveVendorInvoice(invoiceId, resolution, reason)
@@ -954,7 +954,7 @@ export function useProcurement(
     input: VendorPaymentInput,
   ): Promise<{ id: string | null; error: string | null }> {
     if (!workspaceId || !enabled) {
-      return { id: null, error: 'Hanya tersedia di buku Bisnis.' }
+      return { id: null, error: 'Hanya tersedia di saku Bisnis.' }
     }
     if (demo) {
       try {
@@ -985,7 +985,7 @@ export function useProcurement(
     paymentId: string,
     reason: string,
   ): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       try {
         demoVoidVendorPayment(paymentId, reason)
@@ -1006,7 +1006,7 @@ export function useProcurement(
   async function upsertBudget(
     input: ProcurementBudgetInput,
   ): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       try {
         demoUpsertProcurementBudget(workspaceId, input)
@@ -1029,7 +1029,7 @@ export function useProcurement(
   }
 
   async function createStockOut(input: StockOutInput): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       try {
         demoCreateStockOut(workspaceId, input)
@@ -1054,7 +1054,7 @@ export function useProcurement(
   async function createStockOpname(
     input: StockOpnameInput,
   ): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       try {
         demoCreateStockOpname(workspaceId, input)
@@ -1079,7 +1079,7 @@ export function useProcurement(
     movementId: string,
     reason: string,
   ): Promise<string | null> {
-    if (!workspaceId || !enabled) return 'Hanya tersedia di buku Bisnis.'
+    if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
       try {
         demoVoidStockMovement(movementId, reason)

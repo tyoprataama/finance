@@ -33,7 +33,7 @@ export default function SettingsPage() {
   const handleSwitchOrActivate = async () => {
     if (isBusiness) {
       switchBook('personal')
-      toast.success('Pindah ke Buku Pribadi.')
+      toast.success('Pindah ke Saku Pribadi.')
       return
     }
     if (businessWorkspace) {
@@ -49,7 +49,7 @@ export default function SettingsPage() {
   return (
     <div className="space-y-4">
       <FadeIn>
-        <h1 className="hidden text-[22px] font-bold tracking-tight md:block">
+        <h1 className="hidden text-[22px] font-bold md:block">
           Pengaturan
         </h1>
       </FadeIn>
@@ -59,10 +59,10 @@ export default function SettingsPage() {
           <Card className="h-full">
             <CardHeader>
               <CardTitle className="text-base font-semibold">
-                Tampilan &amp; Buku
+                Tampilan &amp; Saku
               </CardTitle>
               <CardDescription>
-                Atur tema warna aplikasi, buku aktif, dan sesi masuk Anda.
+                Atur tema warna aplikasi, saku aktif, dan sesi masuk Anda.
               </CardDescription>
             </CardHeader>
             <CardContent className="space-y-4">
@@ -95,10 +95,10 @@ export default function SettingsPage() {
 
               <div className="flex items-start justify-between gap-3 border-t border-border pt-4">
                 <div className="min-w-0 flex-1">
-                  <p className="text-sm font-medium">Buku aktif</p>
+                  <p className="text-sm font-medium">Saku aktif</p>
                   <p className="break-words text-xs leading-snug text-muted-foreground [overflow-wrap:anywhere]">
                     {isBusiness
-                      ? activeWorkspace?.name || 'Buku Bisnis'
+                      ? activeWorkspace?.name || 'Saku Bisnis'
                       : 'Pribadi'}
                   </p>
                 </div>

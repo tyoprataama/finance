@@ -543,7 +543,7 @@ export default function TransactionsPage() {
   return (
     <div className="space-y-4">
       <FadeIn className="flex flex-col gap-3 md:flex-row md:items-center md:justify-between">
-        <h1 className="hidden text-[22px] font-bold tracking-tight md:block">
+        <h1 className="hidden text-[22px] font-bold md:block">
           Transaksi
         </h1>
         <div className="flex flex-wrap items-center gap-2">

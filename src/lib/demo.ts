@@ -2139,7 +2139,7 @@ export function demoCreateReceipt(
 ): string {
   const ws = workspaces.find((w) => w.id === workspaceId)
   if (!ws || ws.kind !== 'business') {
-    throw new Error('Nota hanya bisa dibuat di buku Bisnis.')
+    throw new Error('Nota hanya bisa dibuat di saku Bisnis.')
   }
   const cleanDate = input.date?.trim() || ''
   if (!/^\d{4}-\d{2}-\d{2}$/.test(cleanDate)) {
@@ -2388,7 +2388,7 @@ export function getDemoProcurement(workspaceId: string): DemoProcurementState {
 export function demoCreateVendor(workspaceId: string, input: VendorInput): string {
   const ws = workspaces.find((w) => w.id === workspaceId)
   if (!ws || ws.kind !== 'business') {
-    throw new Error('Vendor hanya bisa dibuat di buku Bisnis.')
+    throw new Error('Vendor hanya bisa dibuat di saku Bisnis.')
   }
   const check = validateVendorInput({
     workspaceId,
@@ -2481,7 +2481,7 @@ export function demoUpsertVendorPrice(
     (it) => it.id === input.item_id && it.workspace_id === workspaceId,
   )
   if (!vendor || !item) {
-    throw new Error('Vendor atau barang tidak ditemukan di buku ini.')
+    throw new Error('Vendor atau barang tidak ditemukan di saku ini.')
   }
   const unitPrice = Math.round(Number(input.unit_price))
   if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
@@ -2556,7 +2556,7 @@ export function demoUpsertVendorPrice(
 export function demoCreateItem(workspaceId: string, input: ProcItemInput): string {
   const ws = workspaces.find((w) => w.id === workspaceId)
   if (!ws || ws.kind !== 'business') {
-    throw new Error('Barang hanya bisa dibuat di buku Bisnis.')
+    throw new Error('Barang hanya bisa dibuat di saku Bisnis.')
   }
   const name = input.name.trim()
   if (!name) throw new Error('Nama barang wajib diisi.')
@@ -2680,7 +2680,7 @@ export function demoCreateStockOut(
 ): string {
   const ws = workspaces.find((w) => w.id === workspaceId)
   if (!ws || ws.kind !== 'business') {
-    throw new Error('Barang keluar hanya berlaku di buku Bisnis.')
+    throw new Error('Barang keluar hanya berlaku di saku Bisnis.')
   }
   const item = procurement.items.find(
     (it) => it.id === input.item_id && it.workspace_id === workspaceId,
@@ -2757,7 +2757,7 @@ export function demoCreateStockOpname(
 ): string {
   const ws = workspaces.find((w) => w.id === workspaceId)
   if (!ws || ws.kind !== 'business') {
-    throw new Error('Stok opname hanya berlaku di buku Bisnis.')
+    throw new Error('Stok opname hanya berlaku di saku Bisnis.')
   }
   const item = procurement.items.find(
     (it) => it.id === input.item_id && it.workspace_id === workspaceId,
@@ -2911,7 +2911,7 @@ export function demoCreatePr(
 ): string {
   const ws = workspaces.find((w) => w.id === workspaceId)
   if (!ws || ws.kind !== 'business') {
-    throw new Error('Permintaan hanya bisa dibuat di buku Bisnis.')
+    throw new Error('Permintaan hanya bisa dibuat di saku Bisnis.')
   }
   const item = procurement.items.find(
     (it) => it.id === input.item_id && it.workspace_id === workspaceId && !it.archived_at,
@@ -2991,7 +2991,7 @@ export function demoSaveQuotes(
     const v = procurement.vendors.find(
       (x) => x.id === q.vendor_id && x.workspace_id === pr.workspace_id,
     )
-    if (!v) throw new Error('Vendor bukan milik buku ini.')
+    if (!v) throw new Error('Vendor bukan milik saku ini.')
     const price = Math.round(Number(q.unit_price))
     if (!Number.isFinite(price) || price <= 0) {
       throw new Error('Harga satuan penawaran harus lebih dari 0.')
@@ -3674,7 +3674,7 @@ export function demoUpsertProcurementBudget(
 ): string {
   const ws = workspaces.find((w) => w.id === workspaceId)
   if (!ws || ws.kind !== 'business') {
-    throw new Error('Pagu pengadaan hanya berlaku di buku Bisnis.')
+    throw new Error('Pagu pengadaan hanya berlaku di saku Bisnis.')
   }
   const cat = input.category_name.trim()
   if (!cat) throw new Error('Nama kategori anggaran wajib diisi.')
