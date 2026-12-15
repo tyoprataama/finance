@@ -275,7 +275,7 @@ export default function Beranda() {
           <Link className="quiet" to="/login">
             Masuk
           </Link>
-          <button type="button" className="pill" onClick={handleDemo}>
+          <button type="button" className="pill lemon" onClick={handleDemo}>
             Coba demo
             <i className="tri" aria-hidden="true" />
           </button>
@@ -287,10 +287,13 @@ export default function Beranda() {
           <div className="rail">
             <div>
               <h1>
-                Uang usaha,{' '}
-                <span style={{ whiteSpace: 'nowrap' }}>uang jajan.</span>
-                <br />
-                Beda <span className="mark">saku</span>.
+                <span className="line">
+                  Uang usaha,{' '}
+                  <span style={{ whiteSpace: 'nowrap' }}>uang jajan.</span>
+                </span>
+                <span className="line">
+                  Beda <span className="mark">saku</span>.
+                </span>
               </h1>
               <p>
                 Gaji dan kos di satu saku. Omzet, stok, dan belanja ke vendor di
@@ -930,35 +933,35 @@ export default function Beranda() {
         <section className="rail block lead" id="tanya">
           <h2>Sebelum Anda tanya</h2>
           <div>
-            <details open>
+            <details name="faq" open>
               <summary>Harus punya usaha dulu?</summary>
               <p>
                 Tidak. Saku pribadi bisa dipakai sendiri. Saku bisnis tinggal
                 diaktifkan kalau nanti perlu.
               </p>
             </details>
-            <details>
+            <details name="faq">
               <summary>Catatan lama saya di Excel</summary>
               <p>
                 Bisa dibawa. Unduh templatnya, pindahkan catatan Anda ke sana,
                 lalu impor sebagai Excel atau CSV.
               </p>
             </details>
-            <details>
+            <details name="faq">
               <summary>Kalau salah catat?</summary>
               <p>
                 Batalkan dan tulis alasannya. Catatan itu tetap terlihat, tetapi
                 tidak ikut dihitung.
               </p>
             </details>
-            <details>
+            <details name="faq">
               <summary>Demonya aman diutak-atik?</summary>
               <p>
                 Silakan diacak-acak. Isinya fiktif dan kembali seperti semula
                 saat halaman dimuat ulang.
               </p>
             </details>
-            <details>
+            <details name="faq">
               <summary>Bisa daftar akun sendiri?</summary>
               <p>
                 Belum. Pendaftaran masih ditutup, jadi untuk sekarang silakan

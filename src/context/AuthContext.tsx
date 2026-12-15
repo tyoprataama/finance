@@ -6,6 +6,7 @@ import {
   useState,
   type ReactNode,
 } from 'react'
+import { useNavigate } from 'react-router-dom'
 import type { Session, User } from '@supabase/supabase-js'
 import { supabase } from '../lib/supabase'
 import { isDemoMode, setDemoFlag } from '../lib/demo'
@@ -34,6 +35,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
   const [session, setSession] = useState<Session | null>(null)
   const [loading, setLoading] = useState(true)
   const [demo, setDemo] = useState<boolean>(() => isDemoMode())
+  const navigate = useNavigate()
 
   useEffect(() => {
     supabase.auth
@@ -65,13 +67,16 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     setDemo(true)
   }
 
+  // Ke beranda dulu: kalau tetap di /pengadaan dsb, rute tamu mengalihkan ke /login.
   function exitDemo(): void {
+    navigate('/', { replace: true })
     setDemoFlag(false)
     setDemo(false)
   }
 
   async function signOut(): Promise<void> {
-    exitDemo()
+    setDemoFlag(false)
+    setDemo(false)
     await supabase.auth.signOut()
   }
 

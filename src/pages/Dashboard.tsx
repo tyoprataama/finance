@@ -1,14 +1,6 @@
 import { useMemo, useState, type FormEvent } from 'react'
 import { ChevronLeft, Loader2, Plus, TrendingUp } from 'lucide-react'
-import {
-  Bar,
-  BarChart,
-  CartesianGrid,
-  Line,
-  LineChart,
-  XAxis,
-  YAxis,
-} from 'recharts'
+import { Area, AreaChart, XAxis, YAxis } from 'recharts'
 import { toast } from 'sonner'
 import { useFinanceData } from '@/context/FinanceDataContext'
 import { summarizeRangeBalance } from '@/utils/balance'
@@ -117,6 +109,24 @@ const barChartConfig = {
     color: 'hsl(var(--chart-2))',
   },
 } satisfies ChartConfig
+
+// Gaya grafik: kurva halus, area pucat, titik bulat hanya di data terakhir.
+function endDot(lastIndex: number, color: string) {
+  return (p: { index?: number; cx?: number; cy?: number }) =>
+    p.index === lastIndex && p.cx != null && p.cy != null ? (
+      <circle
+        key="end"
+        cx={p.cx}
+        cy={p.cy}
+        r={5}
+        fill={color}
+        stroke="hsl(var(--card))"
+        strokeWidth={2}
+      />
+    ) : (
+      <g key={p.index} />
+    )
+}
 
 export default function Dashboard() {
   const {
@@ -653,7 +663,7 @@ export default function Dashboard() {
                       size="sm"
                       variant={active ? 'secondary' : 'outline'}
                       onClick={() => setQuickCatId(c.id)}
-                      className="h-9 rounded-full px-3 text-xs"
+                      className="px-3"
                     >
                       <span
                         className="h-2 w-2 shrink-0 rounded-full"
@@ -732,11 +742,10 @@ export default function Dashboard() {
                     config={barChartConfig}
                     className="aspect-auto h-[260px] w-full"
                   >
-                    <BarChart
+                    <AreaChart
                       data={barData}
-                      margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
+                      margin={{ top: 8, right: 12, left: 0, bottom: 0 }}
                     >
-                      <CartesianGrid strokeDasharray="3 3" vertical={false} />
                       <XAxis
                         dataKey="label"
                         tickLine={false}
@@ -767,19 +776,20 @@ export default function Dashboard() {
                         }
                       />
                       <ChartLegend content={<ChartLegendContent />} />
-                      <Bar
-                        dataKey="Pemasukan"
-                        fill="var(--color-Pemasukan)"
-                        radius={[4, 4, 0, 0]}
-                        maxBarSize={34}
-                      />
-                      <Bar
-                        dataKey="Pengeluaran"
-                        fill="var(--color-Pengeluaran)"
-                        radius={[4, 4, 0, 0]}
-                        maxBarSize={34}
-                      />
-                    </BarChart>
+                      {(['Pemasukan', 'Pengeluaran'] as const).map((key) => (
+                        <Area
+                          key={key}
+                          type="monotone"
+                          dataKey={key}
+                          stroke={`var(--color-${key})`}
+                          strokeWidth={2.5}
+                          fill={`var(--color-${key})`}
+                          fillOpacity={0.12}
+                          dot={endDot(barData.length - 1, `var(--color-${key})`)}
+                          activeDot={{ r: 4 }}
+                        />
+                      ))}
+                    </AreaChart>
                   </ChartContainer>
                 ) : (
                   <>
@@ -903,7 +913,7 @@ export default function Dashboard() {
                           setDetailKind(pieKind)
                           setDetailCatId(r.catId)
                         }}
-                        className="h-auto w-full flex-col items-stretch gap-1.5 px-2.5 py-2 text-left font-normal"
+                        className="h-auto w-full flex-col items-stretch gap-1.5 rounded-lg px-2.5 py-2 text-left font-normal"
                       >
                         <div className="flex items-center justify-between gap-2 text-xs">
                           <span className="flex min-w-0 items-center gap-2 font-medium text-foreground">
@@ -1016,11 +1026,10 @@ export default function Dashboard() {
                 config={trendChartConfig}
                 className="aspect-auto h-[220px] w-full"
               >
-                <LineChart
+                <AreaChart
                   data={trendData}
-                  margin={{ top: 8, right: 8, left: 0, bottom: 0 }}
+                  margin={{ top: 8, right: 12, left: 0, bottom: 0 }}
                 >
-                  <CartesianGrid strokeDasharray="3 3" vertical={false} />
                   <XAxis dataKey="label" tickLine={false} axisLine={false} />
                   <YAxis
                     tickLine={false}
@@ -1046,16 +1055,18 @@ export default function Dashboard() {
                       />
                     }
                   />
-                  <Line
+                  <Area
                     type="monotone"
                     dataKey="value"
                     name={trendCategory.name}
                     stroke={trendCategory.color}
                     strokeWidth={2.5}
-                    dot={false}
+                    fill={trendCategory.color}
+                    fillOpacity={0.12}
+                    dot={endDot(trendData.length - 1, trendCategory.color)}
                     activeDot={{ r: 4 }}
                   />
-                </LineChart>
+                </AreaChart>
               </ChartContainer>
             </CardContent>
           </Card>
@@ -1174,7 +1185,7 @@ export default function Dashboard() {
                       type="button"
                       variant="outline"
                       onClick={() => setDetailCatId(d.catId)}
-                      className="h-auto w-full justify-between gap-2 px-3 py-2.5 font-normal"
+                      className="h-auto w-full justify-between gap-2 rounded-lg px-3 py-2.5 font-normal"
                     >
                       <span className="flex min-w-0 items-center gap-2">
                         <span

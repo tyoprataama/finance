@@ -33,7 +33,7 @@ export default function Login() {
     setNotice(null)
     if (!isSupabaseConfigured) {
       setError(
-        'Supabase belum dikonfigurasi. Isi file .env dulu, atau klik "Coba Mode Demo" di bawah.',
+        'Supabase belum dikonfigurasi. Isi file .env dulu, atau klik "Coba demo" di bawah.',
       )
       return
     }
@@ -182,7 +182,7 @@ export default function Login() {
               className="w-full"
             >
               <Eye className="h-4 w-4" />
-              Coba Mode Demo
+              Coba demo
             </Button>
             <p className="text-center text-xs text-muted-foreground">
               Mode Demo memakai data contoh di tab ini dan tidak menyimpan ke

@@ -20,12 +20,19 @@ import ProcurementSummaryPage from '@/pages/ProcurementSummary'
 import SettingsPage from '@/pages/Settings'
 import NotFoundPage from '@/pages/NotFound'
 
-function Protected({ children }: { children: JSX.Element }) {
-  const { session, demo, loading } = useAuth()
-  if (loading) return <AppShellSkeleton />
-  if (!session && !demo) return <Navigate to="/login" replace />
-  return children
-}
+// Satu daftar untuk dua kondisi: sudah masuk → halaman, belum → /login.
+const appPages: Array<[path: string, page: JSX.Element]> = [
+  ['transaksi', <TransactionsPage />],
+  ['nota', <ReceiptsPage />],
+  ['kategori', <CategoriesPage />],
+  ['usaha', <BusinessProfilePage />],
+  ['pengadaan', <ProcurementPage />],
+  ['pengadaan/ringkasan', <ProcurementSummaryPage />],
+  ['vendor', <VendorsPage />],
+  ['barang', <ItemsPage />],
+  ['impor-ekspor', <ImportExportPage />],
+  ['pengaturan', <SettingsPage />],
+]
 
 export default function App() {
   const { session, demo, loading } = useAuth()
@@ -46,50 +53,24 @@ export default function App() {
         {authed ? (
           <>
             <Route path="/login" element={<Navigate to="/" replace />} />
-            <Route
-              path="/"
-              element={
-                <Protected>
-                  <Layout />
-                </Protected>
-              }
-            >
+            <Route path="/" element={<Layout />}>
               <Route index element={<Dashboard />} />
-              <Route path="transaksi" element={<TransactionsPage />} />
-              <Route path="nota" element={<ReceiptsPage />} />
-              <Route path="kategori" element={<CategoriesPage />} />
-              <Route path="usaha" element={<BusinessProfilePage />} />
-              <Route path="pengadaan" element={<ProcurementPage />} />
-              <Route
-                path="pengadaan/ringkasan"
-                element={<ProcurementSummaryPage />}
-              />
-              <Route path="vendor" element={<VendorsPage />} />
-              <Route path="barang" element={<ItemsPage />} />
-              <Route path="impor-ekspor" element={<ImportExportPage />} />
-              <Route path="pengaturan" element={<SettingsPage />} />
+              {appPages.map(([path, page]) => (
+                <Route key={path} path={path} element={page} />
+              ))}
             </Route>
           </>
         ) : (
           <>
             <Route path="/" element={<Beranda />} />
             <Route path="/login" element={<Login />} />
-            <Route path="/transaksi" element={<Navigate to="/login" replace />} />
-            <Route path="/nota" element={<Navigate to="/login" replace />} />
-            <Route path="/kategori" element={<Navigate to="/login" replace />} />
-            <Route path="/usaha" element={<Navigate to="/login" replace />} />
-            <Route path="/pengadaan" element={<Navigate to="/login" replace />} />
-            <Route
-              path="/pengadaan/ringkasan"
-              element={<Navigate to="/login" replace />}
-            />
-            <Route path="/vendor" element={<Navigate to="/login" replace />} />
-            <Route path="/barang" element={<Navigate to="/login" replace />} />
-            <Route
-              path="/impor-ekspor"
-              element={<Navigate to="/login" replace />}
-            />
-            <Route path="/pengaturan" element={<Navigate to="/login" replace />} />
+            {appPages.map(([path]) => (
+              <Route
+                key={path}
+                path={path}
+                element={<Navigate to="/login" replace />}
+              />
+            ))}
           </>
         )}
         <Route path="*" element={<NotFoundPage />} />

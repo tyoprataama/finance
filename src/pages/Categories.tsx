@@ -417,7 +417,6 @@ function CategoryColumn({
                             type="button"
                             variant="outline"
                             size="sm"
-                            className="h-11 px-3"
                             onClick={() => onRestore(c)}
                           >
                             Pulihkan
@@ -428,7 +427,6 @@ function CategoryColumn({
                               type="button"
                               variant="outline"
                               size="sm"
-                              className="h-11 px-3"
                               onClick={() => onEdit(c)}
                             >
                               Ubah
@@ -437,7 +435,6 @@ function CategoryColumn({
                               type="button"
                               variant="outline"
                               size="sm"
-                              className="h-11 px-3"
                               onClick={() => onArchive(c)}
                             >
                               Arsipkan

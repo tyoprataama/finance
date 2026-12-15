@@ -351,7 +351,7 @@ function AppShellInner() {
         <header className="sticky top-0 z-30 flex h-14 shrink-0 items-center justify-between gap-2 border-b border-border bg-card/95 px-3 backdrop-blur md:px-6">
           <div className="flex min-w-0 items-center gap-2">
             <SidebarTrigger
-              className="h-11 w-11 md:hidden"
+              className="h-10 w-10 md:hidden"
               aria-label="Buka menu"
             />
             <span className="hidden truncate text-sm font-medium text-muted-foreground md:inline">
@@ -367,7 +367,6 @@ function AppShellInner() {
               type="button"
               variant="outline"
               size="icon"
-              className="h-11 w-11 md:h-9 md:w-9"
               onClick={() => setHelpOpen(true)}
               aria-label="Panduan singkat"
             >
@@ -377,7 +376,6 @@ function AppShellInner() {
               type="button"
               variant="outline"
               size="icon"
-              className="h-11 w-11 md:h-9 md:w-9"
               onClick={toggle}
               aria-label="Ganti tema"
             >
@@ -399,7 +397,7 @@ function AppShellInner() {
             type="button"
             variant="ghost"
             onClick={() => navigate('/')}
-            className={`h-12 flex-col gap-0.5 px-1 py-1 text-[11px] font-medium leading-tight ${
+            className={`h-12 flex-col gap-0.5 rounded-lg px-1 py-1 text-[11px] font-medium leading-tight ${
               location.pathname === '/'
                 ? 'font-bold text-primary'
                 : 'text-muted-foreground'
@@ -413,7 +411,7 @@ function AppShellInner() {
             type="button"
             variant="ghost"
             onClick={() => navigate('/transaksi')}
-            className={`h-12 flex-col gap-0.5 px-1 py-1 text-[11px] font-medium leading-tight ${
+            className={`h-12 flex-col gap-0.5 rounded-lg px-1 py-1 text-[11px] font-medium leading-tight ${
               location.pathname.startsWith('/transaksi')
                 ? 'font-bold text-primary'
                 : 'text-muted-foreground'
@@ -427,9 +425,9 @@ function AppShellInner() {
             type="button"
             variant="default"
             onClick={() => setQuickAddOpen(true)}
-            className="mx-1 h-11 flex-col gap-0.5 bg-primary px-1 py-1 text-[11px] font-semibold leading-tight text-primary-foreground hover:bg-primary/90"
+            className="mx-1 h-11 flex-col gap-0.5 bg-cta px-1 py-1 text-[11px] font-semibold leading-tight text-cta-foreground hover:bg-cta/90"
           >
-            <Plus className="h-4 w-4 shrink-0 text-primary-foreground" />
+            <Plus className="h-4 w-4 shrink-0" />
             <span className="max-w-full truncate">Catat</span>
           </Button>
 
@@ -438,7 +436,7 @@ function AppShellInner() {
               type="button"
               variant="ghost"
               onClick={() => navigate('/nota')}
-              className={`h-12 flex-col gap-0.5 px-1 py-1 text-[11px] font-medium leading-tight ${
+              className={`h-12 flex-col gap-0.5 rounded-lg px-1 py-1 text-[11px] font-medium leading-tight ${
                 location.pathname.startsWith('/nota')
                   ? 'font-bold text-primary'
                   : 'text-muted-foreground'
@@ -452,7 +450,7 @@ function AppShellInner() {
               type="button"
               variant="ghost"
               onClick={() => navigate('/kategori')}
-              className={`h-12 flex-col gap-0.5 px-1 py-1 text-[11px] font-medium leading-tight ${
+              className={`h-12 flex-col gap-0.5 rounded-lg px-1 py-1 text-[11px] font-medium leading-tight ${
                 location.pathname.startsWith('/kategori')
                   ? 'font-bold text-primary'
                   : 'text-muted-foreground'
@@ -467,7 +465,7 @@ function AppShellInner() {
             type="button"
             variant="ghost"
             onClick={toggleSidebar}
-            className="h-12 flex-col gap-0.5 px-1 py-1 text-[11px] font-medium leading-tight text-muted-foreground"
+            className="h-12 flex-col gap-0.5 rounded-lg px-1 py-1 text-[11px] font-medium leading-tight text-muted-foreground"
           >
             <Menu className="h-4 w-4 shrink-0" />
             <span className="max-w-full truncate">Menu</span>

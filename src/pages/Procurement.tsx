@@ -1269,12 +1269,12 @@ export default function ProcurementPage() {
                 setTab(t.id)
                 setBanner(null)
               }}
-              className={`grid h-auto grid-cols-[auto_1fr] items-center justify-normal gap-x-2 gap-y-1.5 px-2.5 py-2 text-left sm:flex sm:items-center sm:justify-between sm:gap-2 sm:px-3 sm:py-2.5 xl:gap-1.5 xl:px-2 ${
+              className={`grid h-auto grid-cols-[auto_1fr] items-center justify-normal gap-x-2 gap-y-1 rounded-lg px-2.5 py-1.5 text-left sm:flex sm:items-center sm:justify-between sm:gap-2 sm:px-3 sm:py-2.5 xl:gap-1.5 xl:px-2 ${
                 active ? 'border-primary ring-1 ring-primary' : 'bg-card'
               }`}
             >
               <span
-                className={`col-start-1 row-start-1 grid h-6 w-6 shrink-0 place-items-center rounded-full text-xs font-bold xl:h-5 xl:w-5 xl:text-[11px] ${
+                className={`col-start-1 row-start-1 grid h-5 w-5 shrink-0 place-items-center rounded-full text-[11px] font-bold ${
                   active
                     ? 'bg-primary text-primary-foreground'
                     : 'bg-muted text-muted-foreground'

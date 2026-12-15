@@ -44,6 +44,8 @@
     --chart-3: 250 76% 58.4%;
     --chart-4: 49 88% 56.5%;
     --chart-5: 327 100% 65.3%;
+    --cta: 51 94% 68.0%;
+    --cta-foreground: 349 47% 11.2%;
     --radius: 0.75rem;
 
     color-scheme: light;
@@ -55,7 +57,7 @@
     --card: 223 37% 11.2%;
     --popover: 222 35% 13.3%;
     --primary: 51 94% 68.0%;
-    --secondary: 223 33% 16.9%;
+    --secondary: 222 32% 24.0%;
     --muted: 223 32% 15.1%;
     --accent: 222 35% 18.6%;
     --destructive: 4 65% 47.8%;
@@ -90,6 +92,8 @@
     --chart-3: 216 100% 71.6%;
     --chart-4: 51 94% 68.0%;
     --chart-5: 325 84% 75.1%;
+    --cta: 51 94% 68.0%;
+    --cta-foreground: 223 41% 6.7%;
 
     color-scheme: dark;
   }
@@ -98,10 +102,10 @@
     @apply border-border;
   }
 
+  /* Jangan clip di html: dropdown Radix mengunci body dan halaman meloncat ke atas. */
   html {
     -webkit-text-size-adjust: 100%;
     text-size-adjust: 100%;
-    overflow-x: clip;
   }
 
   body {

@@ -111,6 +111,17 @@ function parseIsoParts(iso: string): { year: number; month: number; day: number 
   return { year: Number(m[1]), month: Number(m[2]), day: Number(m[3]) }
 }
 
+// Pengali naik-turun yang tetap (bukan acak) supaya grafik demo tidak datar
+// tetapi isinya selalu sama setiap dimuat. Hasil 0,55–1,65.
+function wobble(m: number, seed: number): number {
+  const x = Math.sin(m * 12.9898 + seed * 78.233) * 43758.5453
+  return 0.55 + (x - Math.floor(x)) * 1.1
+}
+
+function vary(base: number, m: number, seed: number): number {
+  return Math.round((base * wobble(m, seed)) / 5000) * 5000
+}
+
 function daysInMonth(year: number, month: number): number {
   return new Date(year, month, 0).getDate()
 }
@@ -321,24 +332,24 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
   }
 
   for (let m = 11; m >= 0; m--) {
-    const varStep = (11 - m) % 4
     // Wajib ada tiap bulan: gaji, kos, makan, transport, tagihan, hiburan, lain-lain
     addPersonalTx(m, 1, 'income', 'dc1', 6800000, 'Gaji bulanan')
     addPersonalTx(m, 2, 'expense', 'dc11', 1250000, 'Sewa kos bulanan')
-    addPersonalTx(m, 4, 'expense', 'dc9', 420000 + varStep * 25000, 'Listrik, air & internet')
-    addPersonalTx(m, 6, 'expense', 'dc5', 385000 + varStep * 15000, 'Belanja makan & sembako')
-    addPersonalTx(m, 9, 'expense', 'dc6', 180000 + varStep * 10000, 'BBM & parkir harian')
-    addPersonalTx(m, 12, 'expense', 'dc8', 165000 + varStep * 20000, 'Nonton & ngopi akhir pekan')
-    addPersonalTx(m, 15, 'expense', 'dc5', 290000 + varStep * 15000, 'Makan siang kerja & lauk')
-    addPersonalTx(m, 18, 'expense', 'dc12', 110000 + varStep * 15000, 'Perlengkapan harian & lain-lain')
+    addPersonalTx(m, 4, 'expense', 'dc9', vary(440000, m, 1), 'Listrik, air & internet')
+    addPersonalTx(m, 6, 'expense', 'dc5', vary(400000, m, 2), 'Belanja makan & sembako')
+    addPersonalTx(m, 9, 'expense', 'dc6', vary(200000, m, 3), 'BBM & parkir harian')
+    addPersonalTx(m, 12, 'expense', 'dc8', vary(200000, m, 4), 'Nonton & ngopi akhir pekan')
+    addPersonalTx(m, 15, 'expense', 'dc5', vary(310000, m, 5), 'Makan siang kerja & lauk')
+    addPersonalTx(m, 18, 'expense', 'dc12', vary(140000, m, 6), 'Perlengkapan harian & lain-lain')
+    addPersonalTx(m, 14, 'expense', 'dc7', vary(360000, m, 7), 'Belanja kebutuhan rumah')
+    addPersonalTx(m, 20, 'income', 'dc4', vary(275000, m, 8), 'Imbal hasil reksa dana')
 
-    // Kategori tambahan bergantian agar semua kategori terpakai alami
-    if (m % 2 === 0) {
-      addPersonalTx(m, 11, 'income', 'dc2', 950000 + varStep * 150000, 'Proyek desain & laporan')
-      addPersonalTx(m, 14, 'expense', 'dc7', 340000, 'Belanja kebutuhan rumah')
-    } else {
-      addPersonalTx(m, 13, 'expense', 'dc10', 225000, 'Vitamin & periksa rutin')
-      addPersonalTx(m, 20, 'income', 'dc4', 275000, 'Imbal hasil reksa dana')
+    // Kategori tambahan tidak tiap bulan, agar terasa alami
+    if (wobble(m, 9) > 0.8) {
+      addPersonalTx(m, 11, 'income', 'dc2', vary(1200000, m, 10), 'Proyek desain & laporan')
+    }
+    if (m % 3 !== 1) {
+      addPersonalTx(m, 13, 'expense', 'dc10', vary(230000, m, 11), 'Vitamin & periksa rutin')
     }
     if (m === 6 || m === 0) {
       addPersonalTx(m, 7, 'income', 'dc3', 1200000, 'Bonus kinerja kuartalan')
@@ -1605,7 +1616,6 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
   let bHistSeq = 1
   // 11 bulan sebelumnya (monthsAgo = 11..1) agar tiap bulan terisi pemasukan & pengeluaran
   for (let m = 11; m >= 1; m--) {
-    const step = (11 - m) % 3
     const incDate = monthDate(ref, m, 18)
     const expDate = monthDate(ref, m, 22)
     const srvDate = monthDate(ref, m, 12)
@@ -1617,7 +1627,7 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
         workspace_id: DEMO_BUSINESS_WS_ID,
         category_id: 'b-hasil',
         type: 'income',
-        amount: 5400000 + step * 650000,
+        amount: vary(5400000, m, 21),
         note: 'Penjualan hasil panen padi mitra Kediri',
         date: incDate,
         counterparty: 'Koperasi Agribisnis Brantas',
@@ -1632,7 +1642,7 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
         workspace_id: DEMO_BUSINESS_WS_ID,
         category_id: 'b-jasa',
         type: 'income',
-        amount: 1750000 + step * 250000,
+        amount: vary(1750000, m, 22),
         note: 'Jasa olah lahan & panen wilayah Nganjuk - Kediri',
         date: srvDate,
         counterparty: 'Gapoktan Makmur Ngasem',
@@ -1647,8 +1657,8 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
         workspace_id: DEMO_BUSINESS_WS_ID,
         category_id: 'b-gaji',
         type: 'expense',
-        amount: 3200000,
-        note: 'Gaji operator & tenaga gudang Kediri',
+        amount: vary(3200000, m, 24),
+        note: 'Upah harian operator & tenaga gudang Kediri',
         date: expDate,
         counterparty: 'Karyawan Gudang Kediri',
         payment_method: 'transfer',
@@ -1662,7 +1672,7 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
         workspace_id: DEMO_BUSINESS_WS_ID,
         category_id: 'b-ops',
         type: 'expense',
-        amount: 620000 + step * 90000,
+        amount: vary(620000, m, 23),
         note: 'Solar alat panen & angkut logistik Blitar - Kediri',
         date: opsDate,
         counterparty: 'SPBU Ngasem Kediri',

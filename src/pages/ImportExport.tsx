@@ -519,7 +519,7 @@ export default function ImportExportPage() {
                     type="button"
                     variant="outline"
                     onClick={() => inputRef.current?.click()}
-                    className="h-32 w-full flex-col gap-2 border-dashed bg-muted/30"
+                    className="h-32 w-full flex-col gap-2 rounded-lg border-dashed bg-muted/30"
                   >
                     {parsing ? (
                       <Loader2 className="h-6 w-6 animate-spin text-primary" />
