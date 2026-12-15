@@ -91,6 +91,7 @@ function AppShellInner() {
     switchBook,
     activateBusiness,
     addTransaction,
+    wsLoading,
   } = useFinanceData()
 
   const [helpOpen, setHelpOpen] = useState(false)
@@ -103,7 +104,9 @@ function AppShellInner() {
 
   // Arahkan keluar dari route khusus Bisnis bila kembali ke Pribadi
   useEffect(() => {
+    // Saat saku masih dimuat, isBusiness belum bisa dipercaya (muat ulang halaman).
     if (
+      !wsLoading &&
       !isBusiness &&
       (location.pathname.startsWith('/nota') ||
         location.pathname.startsWith('/usaha') ||
@@ -113,7 +116,7 @@ function AppShellInner() {
     ) {
       navigate('/', { replace: true })
     }
-  }, [isBusiness, location.pathname, navigate])
+  }, [wsLoading, isBusiness, location.pathname, navigate])
 
   const ThemeIcon = theme === 'dark' ? Sun : Moon
   const pageTitle = PAGE_TITLES[location.pathname] ?? 'KeuanganKu'
