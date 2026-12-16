@@ -155,11 +155,13 @@ function AppShellInner() {
     if (target === 'personal') {
       switchBook('personal')
       setOpenMobile(false)
+      navigate('/')
       return
     }
     if (businessWorkspace) {
       switchBook('business')
       setOpenMobile(false)
+      navigate('/')
       return
     }
     setBizName(archivedBusinessWorkspace?.name ?? '')
@@ -187,6 +189,7 @@ function AppShellInner() {
     }
     setBizSetupOpen(false)
     setOpenMobile(false)
+    navigate('/')
     toast.success('Mode Bisnis diaktifkan.')
   }
 

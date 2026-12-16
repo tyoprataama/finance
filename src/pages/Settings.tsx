@@ -9,6 +9,7 @@ import {
   Sun,
   Unlink,
 } from 'lucide-react'
+import { useNavigate } from 'react-router-dom'
 import { toast } from 'sonner'
 import { useAuth } from '@/context/AuthContext'
 import { useTheme } from '@/context/ThemeContext'
@@ -40,6 +41,7 @@ import {
 export default function SettingsPage() {
   const { user, demo, signOut, exitDemo } = useAuth()
   const { theme, toggle } = useTheme()
+  const navigate = useNavigate()
   const {
     activeWorkspace,
     businessWorkspace,
@@ -56,17 +58,23 @@ export default function SettingsPage() {
   const handleSwitchOrActivate = async () => {
     if (isBusiness) {
       switchBook('personal')
+      navigate('/')
       toast.success('Pindah ke Saku Pribadi.')
       return
     }
     if (businessWorkspace) {
       switchBook('business')
+      navigate('/')
       toast.success(`Pindah ke ${businessWorkspace.name}.`)
       return
     }
     const { error } = await activateBusiness({ name: 'Usaha Saya' })
-    if (error) toast.error(error)
-    else toast.success('Mode Bisnis diaktifkan.')
+    if (error) {
+      toast.error(error)
+      return
+    }
+    navigate('/')
+    toast.success('Mode Bisnis diaktifkan.')
   }
 
   return (
