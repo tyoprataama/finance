@@ -3,6 +3,8 @@ import { formatDateID, monthLabel } from './format'
 
 export interface ReportRow {
   date: string
+  /** Tanggal YYYY-MM-DD (baris saldo awal: awal periode, bisa kosong). */
+  iso: string
   typeLabel: string
   category: string
   note: string
@@ -85,6 +87,7 @@ export function buildReport({
   if (opening !== 0) {
     rows.push({
       date: 'Saldo awal',
+      iso: startISO ?? '',
       typeLabel: '—',
       category: 'Sisa bulan lalu',
       note: 'Saldo dibawa dari periode sebelumnya',
@@ -105,6 +108,7 @@ export function buildReport({
       const m0 = Number(m.slice(5, 7)) - 1
       rows.push({
         date: formatDateID(`${m}-01`),
+        iso: `${m}-01`,
         typeLabel: '—',
         category: 'Saldo awal manual',
         note: `Penyesuaian saldo awal ${monthLabel(y, m0)}`,
@@ -135,6 +139,7 @@ export function buildReport({
     }
     rows.push({
       date: formatDateID(t.date),
+      iso: t.date,
       typeLabel: isInc ? 'Pemasukan' : 'Pengeluaran',
       category: t.category_id
         ? catMap.get(t.category_id)?.name ?? 'Tanpa kategori'

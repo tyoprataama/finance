@@ -25,6 +25,8 @@ export interface Workspace {
   default_doc_type: DocType
   is_pkp: boolean
   po_number_format?: string | null
+  /** Kolom dari migrasi 09; tidak ada di objek bila migrasi belum dijalankan. */
+  google_sheet_id?: string | null
   archived_at: string | null
   created_at: string
   updated_at: string
@@ -47,6 +49,7 @@ export interface WorkspaceUpdateInput {
   default_doc_type?: DocType
   is_pkp?: boolean
   po_number_format?: string | null
+  google_sheet_id?: string | null
 }
 
 export interface Category {
