@@ -255,10 +255,10 @@ describe('alur vendor luar negeri di mode demo', () => {
       const d = data()
       return buildQuoteComparisonRows(pr, d.vendors, d.vendorPrices, d.quotes).find((r) => r.vendor_id === 'V-06')!
     }
-    expect(rowOf()).toMatchObject({ currency: 'USD', unit_price_fx: 26.5, fx_rate: 16237 })
+    expect(rowOf()).toMatchObject({ currency: 'USD', unit_price_fx: 23.5, fx_rate: 18237 })
     demoUpdateVendor('V-06', { ...vendor, currency: 'CNY' })
     expect(rowOf()).toMatchObject({ currency: 'CNY', unit_price: null, fx_rate: null })
-    expect(data().vendorPrices.find((p) => p.vendor_id === 'V-06')?.unit_price_fx).toBe(26.5)
+    expect(data().vendorPrices.find((p) => p.vendor_id === 'V-06')?.unit_price_fx).toBe(23.5)
   })
 
   it('vendor contoh lunas dengan rugi kurs dan transaksi pasangannya sama', () => {
@@ -266,8 +266,8 @@ describe('alur vendor luar negeri di mode demo', () => {
     const po = d.pos.find((p) => p.id === 'PO-DEMO-08')!
     const inv = d.vendorInvoices.find((v) => v.po_id === po.id)!
     const pay = d.vendorPayments.find((p) => p.po_id === po.id)!
-    expect([po.total_fx, po.total_amount, pay.amount]).toEqual([310, 5033470, 5056100])
-    expect(calcFxDiff(po, inv, pay.amount)).toBe(22630)
+    expect([po.total_fx, po.total_amount, pay.amount]).toEqual([280, 5106360, 5126800])
+    expect(calcFxDiff(po, inv, pay.amount)).toBe(20440)
     expect(getDemoTransactions(WS).find((t) => t.id === pay.transaction_id)?.amount).toBe(pay.amount)
   })
 })

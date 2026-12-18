@@ -901,8 +901,8 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
     updated_at: curTs,
   })
 
-  // Vendor luar negeri: USD 26,50/unit + ongkir USD 45 pada kurs penawaran 16.237
-  const fxPrice = buildPriceFields('USD', 26.5, 45, 16237)
+  // Vendor luar negeri: USD 23,50/unit + ongkir USD 45 pada kurs penawaran 18.237
+  const fxPrice = buildPriceFields('USD', 23.5, 45, 18237)
 
   // V-03 sengaja belum punya harga untuk BRG-02 agar contoh kolom kosong terlihat
   const vendorPrices: VendorPrice[] = [
@@ -927,7 +927,7 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
     {
       ...mkVp('VP-15', 'V-06', 'BRG-05', 0, 0, 7, vpDate2, [
         {
-          ...buildPriceFields('USD', 27.9, 45, 16180),
+          ...buildPriceFields('USD', 24.9, 45, 18180),
           lead_days: 7,
           effective_date: vpOldDate,
         },
@@ -1236,7 +1236,7 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
   ]
 
   const fxTotal = calcOrderTotal(10, fxPrice)
-  const fxPayRate = 16310
+  const fxPayRate = 18310
   const fxPaid = calcPaymentAmount(
     fxPrice,
     { total_amount: fxTotal.totalIDR, total_fx: fxTotal.total },

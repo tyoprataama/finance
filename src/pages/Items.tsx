@@ -1,5 +1,5 @@
-import { useMemo, useState, type FormEvent } from 'react'
-import { useNavigate } from 'react-router-dom'
+import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useNavigate, useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
   ClipboardCheck,
@@ -11,7 +11,12 @@ import {
 import { toast } from 'sonner'
 import { useFinanceData } from '@/context/FinanceDataContext'
 import { useProcurement, useReorderPlans } from '@/hooks/useProcurement'
-import type { ProcItem, StockMovement, StockOutReason } from '@/types'
+import type {
+  ProcItem,
+  StockLedgerEntry,
+  StockMovement,
+  StockOutReason,
+} from '@/types'
 import {
   fmtNet,
   formatDateShortID,
@@ -29,6 +34,7 @@ import {
   calcStockValue,
   describeReorderPlan,
   isItemLowStock,
+  type ReorderPlan,
 } from '@/utils/stock'
 import {
   STOCK_OUT_REASONS,
@@ -37,10 +43,10 @@ import {
   validateStockOpnameInput,
   validateStockOutInput,
 } from '@/utils/procurement'
+import { DetailList } from '@/components/DetailList'
 import { ItemsSkeleton } from '@/components/PageSkeletons'
 import { ErrorState } from '@/components/ErrorState'
 import { FadeIn } from '@/components/FadeUp'
-import { Badge } from '@/components/ui/badge'
 import { Button } from '@/components/ui/button'
 import { Card, CardContent, CardHeader, CardTitle } from '@/components/ui/card'
 import { Checkbox } from '@/components/ui/checkbox'
@@ -126,20 +132,71 @@ function profitRange(period: ProfitPeriod): [string, string] {
   return ['0000-01-01', '9999-12-31']
 }
 
-function EstimateBadge() {
+/** Tanda nilai yang masih memakai harga acuan; artinya dijelaskan sekali di kartu total. */
+function EstimateMark() {
   return (
-    <Badge
-      variant="outline"
-      className="text-[11px] font-normal text-muted-foreground"
-      title="Memakai harga acuan, bukan harga beli sebenarnya"
-    >
-      perkiraan
-    </Badge>
+    <span className="font-normal text-muted-foreground" title="Perkiraan dari harga acuan">
+      <span aria-hidden="true">≈ </span>
+      <span className="sr-only">perkiraan </span>
+    </span>
+  )
+}
+
+function ItemMeta({
+  item,
+  plan,
+  lowStock,
+}: {
+  item: ProcItem
+  plan?: ReorderPlan
+  lowStock: boolean
+}) {
+  // Stok di bawah batas tetapi tidak ditandai, karena pesanannya sedang jalan
+  const onOrder = !lowStock && plan && plan.point > 0 && item.stock <= plan.point && plan.onOrder
+  return (
+    <p className="mt-0.5 text-xs text-muted-foreground">
+      {item.category_name}
+      {lowStock && <span className="text-warning"> · Perlu pesan ulang</span>}
+      {onOrder ? ` · ${onOrder} ${item.unit} sedang dipesan` : ''}
+    </p>
+  )
+}
+
+/** Catatan mutasi tanpa nomor dokumen, karena nomornya sudah tampil di baris atasnya. */
+function ledgerNote(note: string | null, refCode: string): string {
+  return (note ?? '')
+    .replace(`Nota ${refCode}`, '')
+    .replace(`Batal ${refCode}: `, '')
+    .trim()
+    .replace(/^\((.*)\)$/, '$1')
+}
+
+function LedgerText({
+  row,
+  date,
+}: {
+  row: StockLedgerEntry & { movement: StockMovement | null }
+  date?: string
+}) {
+  const note = ledgerNote(row.note, row.ref_code)
+  const voided = Boolean(row.movement?.voided_at)
+  return (
+    <>
+      <p className="text-sm">
+        {ledgerTypeLabel(row.ref_type)} {row.ref_code}
+      </p>
+      {(date || note || voided) && (
+        <p className="mt-0.5 text-xs text-muted-foreground">
+          {[date, voided && 'Dibatalkan', note].filter(Boolean).join(' · ')}
+        </p>
+      )}
+    </>
   )
 }
 
 export default function ItemsPage() {
   const navigate = useNavigate()
+  const [searchParams, setSearchParams] = useSearchParams()
   const {
     activeWorkspace,
     isBusiness,
@@ -265,6 +322,8 @@ export default function ItemsPage() {
     () => (stockItemId ? items.find((i) => i.id === stockItemId) ?? null : null),
     [items, stockItemId],
   )
+
+  const focusPlan = stockFocusItem ? reorderPlans.get(stockFocusItem.id) : undefined
 
   const outItem = useMemo(
     () => activeItems.find((i) => i.id === outItemId) ?? null,
@@ -438,6 +497,14 @@ export default function ItemsPage() {
     if (err) toast.error(err)
     else toast.success('Barang dipulihkan.')
   }
+
+  // Tautan dari Ringkasan: /barang?detail=<id>
+  useEffect(() => {
+    const detailId = searchParams.get('detail')
+    if (!detailId || items.length === 0) return
+    if (items.some((it) => it.id === detailId)) openStockHistory(detailId)
+    setSearchParams({}, { replace: true })
+  }, [searchParams, items])
 
   function openStockHistory(itemId: string | null) {
     setStockItemId(itemId)
@@ -670,9 +737,9 @@ export default function ItemsPage() {
               {formatIDR(stockTotal.value)}
             </p>
             <p className="mt-1 text-xs text-muted-foreground">
-              Stok x harga rata-rata beli, termasuk ongkir.
+              Stok × harga rata-rata beli
               {stockTotal.estimated > 0 &&
-                ` ${stockTotal.estimated} barang masih memakai perkiraan dari harga acuan.`}
+                `. Tanda ≈ berarti perkiraan dari harga acuan (${stockTotal.estimated} barang).`}
             </p>
           </Card>
         </FadeIn>
@@ -701,9 +768,11 @@ export default function ItemsPage() {
                     <TableHeader>
                       <TableRow>
                         <TableHead>Barang</TableHead>
-                        <TableHead>Kategori</TableHead>
-                        <TableHead className="text-right">Harga acuan</TableHead>
                         <TableHead className="text-right">Stok</TableHead>
+                        <TableHead className="text-right">Pesan ulang di</TableHead>
+                        <TableHead className="hidden text-right lg:table-cell">
+                          Harga acuan
+                        </TableHead>
                         {hasCost && (
                           <TableHead className="text-right">Nilai stok</TableHead>
                         )}
@@ -720,48 +789,23 @@ export default function ItemsPage() {
                             key={it.id}
                             className={archived ? 'opacity-60' : ''}
                           >
-                            <TableCell className="font-semibold">
-                              <div className="flex flex-wrap items-center gap-2">
-                                <span>{it.name}</span>
-                                {lowStock && (
-                                  <Badge className="border-transparent bg-warning-muted text-warning">
-                                    Perlu pesan ulang
-                                  </Badge>
-                                )}
-                              </div>
-                              {plan && plan.source !== 'off' && !archived && (
-                                <p className="mt-0.5 max-w-sm text-[11px] font-normal text-muted-foreground">
-                                  {describeReorderPlan(plan, it.unit)}
-                                </p>
-                              )}
+                            <TableCell className="py-3">
+                              <p className="font-semibold">{it.name}</p>
+                              <ItemMeta item={it} plan={plan} lowStock={lowStock} />
                             </TableCell>
-                            <TableCell className="text-muted-foreground">
-                              {it.category_name}
+                            <TableCell className="whitespace-nowrap text-right tabular-nums">
+                              {it.stock} {it.unit}
                             </TableCell>
-                            <TableCell className="text-right tabular-nums">
-                              {formatIDR(it.ref_price)}/{it.unit}
+                            <TableCell className="whitespace-nowrap text-right tabular-nums text-muted-foreground">
+                              {plan && plan.point > 0 ? `${plan.point} ${it.unit}` : '—'}
                             </TableCell>
-                            <TableCell className="text-right font-semibold tabular-nums">
-                              <div>
-                                {it.stock} {it.unit}
-                              </div>
-                              {plan && plan.point > 0 && (
-                                <div className="whitespace-nowrap text-[11px] font-normal text-muted-foreground">
-                                  Pesan ulang di: {plan.point} {it.unit}
-                                </div>
-                              )}
+                            <TableCell className="hidden whitespace-nowrap text-right tabular-nums text-muted-foreground lg:table-cell">
+                              {formatIDR(it.ref_price)}
                             </TableCell>
                             {hasCost && (
-                              <TableCell className="text-right tabular-nums">
-                                <div className="font-semibold">
-                                  {formatIDR(calcStockValue(it))}
-                                </div>
-                                {it.avg_cost != null && (
-                                  <div className="whitespace-nowrap text-[11px] text-muted-foreground">
-                                    {formatIDR(it.avg_cost)}/{it.unit}
-                                  </div>
-                                )}
-                                {it.avg_cost_is_estimate && <EstimateBadge />}
+                              <TableCell className="whitespace-nowrap text-right font-semibold tabular-nums">
+                                {it.avg_cost_is_estimate && <EstimateMark />}
+                                {formatIDR(calcStockValue(it))}
                               </TableCell>
                             )}
                             <TableCell className="text-right">
@@ -781,7 +825,7 @@ export default function ItemsPage() {
                                   size="sm"
                                   onClick={() => openStockHistory(it.id)}
                                 >
-                                  Mutasi
+                                  Detail
                                 </Button>
                                 {archived ? (
                                   <Button
@@ -815,54 +859,29 @@ export default function ItemsPage() {
                   {visibleItems.map((it) => {
                     const archived = Boolean(it.archived_at)
                     const plan = reorderPlans.get(it.id)
-                        const lowStock = isItemLowStock(it, plan)
+                    const lowStock = isItemLowStock(it, plan)
                     return (
                       <div
                         key={it.id}
-                        className={`space-y-2 p-3.5 ${archived ? 'opacity-60' : ''}`}
+                        className={`space-y-3 p-4 ${archived ? 'opacity-60' : ''}`}
                       >
-                        <div className="flex items-start justify-between gap-2">
-                          <div className="min-w-0 space-y-1">
-                            <p className="font-semibold leading-snug">{it.name}</p>
-                            {lowStock && (
-                              <Badge className="border-transparent bg-warning-muted text-warning">
-                                Perlu pesan ulang
-                              </Badge>
-                            )}
+                        <div className="flex items-start justify-between gap-4">
+                          <div className="min-w-0">
+                            <p className="text-sm font-semibold leading-snug">{it.name}</p>
+                            <ItemMeta item={it} plan={plan} lowStock={lowStock} />
                           </div>
-                          <div className="shrink-0 text-right">
-                            <span className="font-bold tabular-nums">
+                          <div className="shrink-0 text-right tabular-nums">
+                            <p className="text-sm font-semibold leading-snug">
                               {it.stock} {it.unit}
-                            </span>
-                            {plan && plan.point > 0 && (
-                              <p className="text-[11px] text-muted-foreground tabular-nums">
-                                Pesan ulang di: {plan.point} {it.unit}
+                            </p>
+                            {hasCost && (
+                              <p className="mt-0.5 text-xs text-muted-foreground">
+                                {it.avg_cost_is_estimate && <EstimateMark />}
+                                {formatIDR(calcStockValue(it))}
                               </p>
                             )}
                           </div>
                         </div>
-                        <div className="flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
-                          <span>{it.category_name}</span>
-                          <span>Acuan: {formatIDR(it.ref_price)}</span>
-                        </div>
-                        {hasCost && (
-                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
-                            <span className="text-muted-foreground">
-                              Nilai stok
-                              {it.avg_cost != null &&
-                                ` (${formatIDR(it.avg_cost)}/${it.unit})`}
-                            </span>
-                            <span className="flex items-center gap-1.5 font-semibold tabular-nums">
-                              {it.avg_cost_is_estimate && <EstimateBadge />}
-                              {formatIDR(calcStockValue(it))}
-                            </span>
-                          </div>
-                        )}
-                        {plan && plan.source !== 'off' && !archived && (
-                          <p className="text-[11px] text-muted-foreground">
-                            {describeReorderPlan(plan, it.unit)}
-                          </p>
-                        )}
                         <div className="flex flex-wrap gap-2">
                           {lowStock && (
                             <Button
@@ -879,7 +898,7 @@ export default function ItemsPage() {
                             size="sm"
                             onClick={() => openStockHistory(it.id)}
                           >
-                            Mutasi
+                            Detail
                           </Button>
                           {archived ? (
                             <Button
@@ -938,38 +957,56 @@ export default function ItemsPage() {
                   Belum ada Nota yang memilih Barang pada periode ini.
                 </p>
               ) : (
-                <div className="divide-y divide-border">
-                  {profitRows.map((r) => (
-                    <div
-                      key={r.itemId}
-                      className="flex items-start justify-between gap-3 px-4 py-3"
-                    >
-                      <div className="min-w-0">
-                        <p className="font-semibold leading-snug">{r.name}</p>
-                        <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
-                          Terjual {r.qty} {r.unit} · Jual {formatIDR(r.revenue)} ·
-                          Harga beli {formatIDR(r.cost)}
-                        </p>
-                      </div>
-                      <div className="flex shrink-0 flex-col items-end gap-1">
-                        <span
-                          className={`font-semibold tabular-nums ${
+                <Table>
+                  <TableHeader>
+                    <TableRow>
+                      <TableHead className="pl-4">Barang</TableHead>
+                      <TableHead className="hidden text-right md:table-cell">Terjual</TableHead>
+                      <TableHead className="hidden text-right md:table-cell">Penjualan</TableHead>
+                      <TableHead className="hidden text-right md:table-cell">Harga beli</TableHead>
+                      <TableHead className="pr-4 text-right">Laba kotor</TableHead>
+                    </TableRow>
+                  </TableHeader>
+                  <TableBody>
+                    {profitRows.map((r) => (
+                      <TableRow key={r.itemId}>
+                        <TableCell className="py-3 pl-4">
+                          <p className="font-semibold">{r.name}</p>
+                          <p className="mt-0.5 text-xs text-muted-foreground tabular-nums md:hidden">
+                            {r.qty} {r.unit} · {formatIDR(r.revenue)} − {formatIDR(r.cost)}
+                          </p>
+                        </TableCell>
+                        <TableCell className="hidden whitespace-nowrap text-right tabular-nums md:table-cell">
+                          {r.qty} {r.unit}
+                        </TableCell>
+                        <TableCell className="hidden whitespace-nowrap text-right tabular-nums md:table-cell">
+                          {formatIDR(r.revenue)}
+                        </TableCell>
+                        <TableCell className="hidden whitespace-nowrap text-right tabular-nums md:table-cell">
+                          {r.isEstimate && <EstimateMark />}
+                          {formatIDR(r.cost)}
+                        </TableCell>
+                        <TableCell
+                          className={`whitespace-nowrap pr-4 text-right font-semibold tabular-nums ${
                             r.profit < 0
                               ? 'text-expense-foreground'
                               : 'text-income-foreground'
                           }`}
                         >
+                          {r.isEstimate && <EstimateMark />}
                           {fmtNet(r.profit)}
-                        </span>
-                        {r.isEstimate && <EstimateBadge />}
-                      </div>
-                    </div>
-                  ))}
-                  <div className="flex items-center justify-between gap-3 bg-muted/40 px-4 py-3 text-sm font-semibold">
-                    <span>Total</span>
-                    <span className="tabular-nums">{fmtNet(profitTotal)}</span>
-                  </div>
-                </div>
+                        </TableCell>
+                      </TableRow>
+                    ))}
+                    <TableRow className="bg-muted/40 font-semibold">
+                      <TableCell className="py-3 pl-4">Total</TableCell>
+                      <TableCell colSpan={3} className="hidden md:table-cell" />
+                      <TableCell className="whitespace-nowrap pr-4 text-right tabular-nums">
+                        {fmtNet(profitTotal)}
+                      </TableCell>
+                    </TableRow>
+                  </TableBody>
+                </Table>
               )}
               <p className="border-t border-border px-4 py-2.5 text-xs text-muted-foreground">
                 Dari Nota aktif, lunas maupun belum. Setelah diskon, tanpa PPN.
@@ -1389,18 +1426,57 @@ export default function ItemsPage() {
         <DialogContent className="max-h-[90vh] max-w-3xl overflow-y-auto">
           <DialogHeader>
             <DialogTitle>
-              {stockFocusItem ? `Mutasi: ${stockFocusItem.name}` : 'Riwayat Stok'}
+              {stockFocusItem ? stockFocusItem.name : 'Riwayat Stok'}
             </DialogTitle>
             <DialogDescription>
               {stockFocusItem
-                ? `Stok saat ini: ${stockFocusItem.stock} ${stockFocusItem.unit}${
-                    Number(stockFocusItem.min_stock ?? 0) > 0
-                      ? ` · Stok minimum: ${stockFocusItem.min_stock} ${stockFocusItem.unit}`
-                      : ''
-                  }`
-                : 'Semua mutasi stok awal, penerimaan, Nota, barang keluar, opname, dan pembatalan.'}
+                ? stockFocusItem.category_name
+                : 'Semua keluar masuk stok, terbaru di atas.'}
             </DialogDescription>
           </DialogHeader>
+          {stockFocusItem && (
+            <div className="space-y-3 rounded-lg border border-border p-4">
+              <DetailList
+                rows={[
+                  ['Stok', `${stockFocusItem.stock} ${stockFocusItem.unit}`],
+                  [
+                    'Harga rata-rata beli',
+                    hasCost && stockFocusItem.avg_cost != null && (
+                      <>
+                        {stockFocusItem.avg_cost_is_estimate && <EstimateMark />}
+                        {formatIDR(stockFocusItem.avg_cost)}/{stockFocusItem.unit}
+                      </>
+                    ),
+                  ],
+                  [
+                    'Nilai stok',
+                    hasCost && (
+                      <>
+                        {stockFocusItem.avg_cost_is_estimate && <EstimateMark />}
+                        {formatIDR(calcStockValue(stockFocusItem))}
+                      </>
+                    ),
+                  ],
+                  ['Harga acuan', `${formatIDR(stockFocusItem.ref_price)}/${stockFocusItem.unit}`],
+                  [
+                    'Stok minimum',
+                    Number(stockFocusItem.min_stock ?? 0) > 0
+                      ? `${stockFocusItem.min_stock} ${stockFocusItem.unit}`
+                      : 'Tidak dipantau',
+                  ],
+                  [
+                    'Pesan ulang di',
+                    focusPlan && focusPlan.point > 0 && `${focusPlan.point} ${stockFocusItem.unit}`,
+                  ],
+                ]}
+              />
+              {focusPlan && focusPlan.source !== 'off' && (
+                <p className="text-xs leading-relaxed text-muted-foreground">
+                  {describeReorderPlan(focusPlan, stockFocusItem.unit)}
+                </p>
+              )}
+            </div>
+          )}
           {stockFocusItem && !stockFocusItem.archived_at && !stockSchemaMissing && (
             <div className="flex flex-wrap gap-2">
               <Button
@@ -1434,8 +1510,8 @@ export default function ItemsPage() {
                   <TableHeader>
                     <TableRow>
                       <TableHead>Tanggal</TableHead>
-                      <TableHead>Barang</TableHead>
-                      <TableHead>Referensi &amp; Keterangan</TableHead>
+                      {!stockFocusItem && <TableHead>Barang</TableHead>}
+                      <TableHead>Keterangan</TableHead>
                       <TableHead className="text-right">Perubahan</TableHead>
                       <TableHead className="text-right">Stok akhir</TableHead>
                       <TableHead className="text-right">Aksi</TableHead>
@@ -1449,26 +1525,9 @@ export default function ItemsPage() {
                           <TableCell className="whitespace-nowrap text-muted-foreground">
                             {formatDateShortID(row.date)}
                           </TableCell>
-                          <TableCell className="font-medium">
-                            {row.itemName}
-                          </TableCell>
-                          <TableCell>
-                            <div className="flex flex-wrap items-center gap-1.5">
-                              <span className="font-medium">{row.ref_code}</span>
-                              <Badge variant="outline" className="text-[11px]">
-                                {ledgerTypeLabel(row.ref_type)}
-                              </Badge>
-                              {mov?.voided_at && (
-                                <Badge className="border-transparent bg-expense-muted text-[11px] text-expense-foreground">
-                                  Dibatalkan
-                                </Badge>
-                              )}
-                            </div>
-                            {row.note && (
-                              <p className="mt-0.5 text-xs text-muted-foreground">
-                                {row.note}
-                              </p>
-                            )}
+                          {!stockFocusItem && <TableCell>{row.itemName}</TableCell>}
+                          <TableCell className="py-3">
+                            <LedgerText row={row} />
                           </TableCell>
                           <TableCell
                             className={`text-right font-semibold tabular-nums ${
@@ -1482,11 +1541,11 @@ export default function ItemsPage() {
                             {row.delta > 0 ? '+' : row.delta < 0 ? '−' : ''}
                             {Math.abs(row.delta)}
                           </TableCell>
-                          <TableCell className="text-right font-semibold tabular-nums">
+                          <TableCell className="text-right tabular-nums">
                             {row.stock_after}
                           </TableCell>
                           <TableCell className="text-right">
-                            {mov && !mov.voided_at ? (
+                            {mov && !mov.voided_at && (
                               <Button
                                 type="button"
                                 variant="ghost"
@@ -1496,10 +1555,6 @@ export default function ItemsPage() {
                               >
                                 Batalkan
                               </Button>
-                            ) : (
-                              <span className="text-xs text-muted-foreground">
-                                —
-                              </span>
                             )}
                           </TableCell>
                         </TableRow>
@@ -1508,18 +1563,20 @@ export default function ItemsPage() {
                   </TableBody>
                 </Table>
               </div>
-              <div className="space-y-2 md:hidden">
+              <div className="divide-y divide-border md:hidden">
                 {ledgerRows.map((row) => {
                   const mov = row.movement
                   return (
-                    <div
-                      key={row.id}
-                      className="space-y-1.5 rounded-lg border border-border p-3"
-                    >
-                      <div className="flex justify-between gap-2">
-                        <span className="font-semibold">{row.itemName}</span>
-                        <span
-                          className={`font-bold tabular-nums ${
+                    <div key={row.id} className="flex items-start justify-between gap-4 py-3">
+                      <div className="min-w-0">
+                        {!stockFocusItem && (
+                          <p className="text-sm font-semibold">{row.itemName}</p>
+                        )}
+                        <LedgerText row={row} date={formatDateShortID(row.date)} />
+                      </div>
+                      <div className="shrink-0 text-right">
+                        <p
+                          className={`text-sm font-semibold tabular-nums ${
                             row.delta > 0
                               ? 'text-income-foreground'
                               : row.delta < 0
@@ -1529,36 +1586,16 @@ export default function ItemsPage() {
                         >
                           {row.delta > 0 ? '+' : row.delta < 0 ? '−' : ''}
                           {Math.abs(row.delta)}
-                        </span>
-                      </div>
-                      <div className="flex flex-wrap items-center gap-1.5 text-xs text-muted-foreground">
-                        <span>
-                          {formatDateShortID(row.date)} · {row.ref_code}
-                        </span>
-                        <Badge variant="outline" className="text-[11px]">
-                          {ledgerTypeLabel(row.ref_type)}
-                        </Badge>
-                        {mov?.voided_at && (
-                          <Badge className="border-transparent bg-expense-muted text-[11px] text-expense-foreground">
-                            Dibatalkan
-                          </Badge>
-                        )}
-                      </div>
-                      {row.note && (
-                        <p className="text-xs text-muted-foreground">
-                          {row.note}
                         </p>
-                      )}
-                      <div className="flex items-center justify-between gap-2 pt-0.5 text-xs">
-                        <span className="text-muted-foreground tabular-nums">
-                          Akhir: {row.stock_after} {row.itemUnit}
-                        </span>
+                        <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                          Sisa {row.stock_after} {row.itemUnit}
+                        </p>
                         {mov && !mov.voided_at && (
                           <Button
                             type="button"
-                            variant="outline"
+                            variant="link"
                             size="sm"
-                            className="text-expense-foreground hover:bg-expense-muted"
+                            className="h-8 p-0 text-expense-foreground"
                             onClick={() => openVoidMovement(mov)}
                           >
                             Batalkan

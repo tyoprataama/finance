@@ -14,7 +14,7 @@ import {
   todayISO,
 } from '@/utils/format'
 import { calcProcurementMetrics } from '@/utils/procurement'
-import { describeReorderPlan, getLowStockItems } from '@/utils/stock'
+import { getLowStockItems } from '@/utils/stock'
 import { formatFxDiff } from '@/utils/currency'
 import { ProcurementSummarySkeleton } from '@/components/PageSkeletons'
 import { ErrorState } from '@/components/ErrorState'
@@ -433,32 +433,26 @@ export default function ProcurementSummaryPage() {
                 {lowStockItems.map((it) => (
                   <div
                     key={it.id}
-                    className="flex flex-col gap-2.5 p-3.5 sm:flex-row sm:items-center sm:justify-between"
+                    className="flex items-center justify-between gap-4 px-4 py-3"
                   >
-                    <div className="min-w-0 space-y-1">
-                      <div className="flex flex-wrap items-center gap-2">
-                        <span className="font-semibold text-foreground">
-                          {it.name}
-                        </span>
-                        <Badge className="border-transparent bg-warning-muted text-warning">
-                          Perlu pesan ulang
-                        </Badge>
-                      </div>
-                      <p className="text-xs text-muted-foreground tabular-nums">
-                        {it.category_name} · Stok:{' '}
-                        <strong className="text-foreground">
-                          {it.stock} {it.unit}
-                        </strong>{' '}
-                        · Pesan ulang di: {reorderPlans.get(it.id)?.point} {it.unit}
-                      </p>
-                      <p className="text-xs text-muted-foreground">
-                        {describeReorderPlan(reorderPlans.get(it.id)!, it.unit)}
+                    <div className="min-w-0">
+                      <Button
+                        type="button"
+                        variant="link"
+                        className="h-auto whitespace-normal p-0 text-left font-semibold text-foreground"
+                        onClick={() => navigate(`/barang?detail=${encodeURIComponent(it.id)}`)}
+                      >
+                        {it.name}
+                      </Button>
+                      <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                        Stok {it.stock} {it.unit}, pesan ulang di{' '}
+                        {reorderPlans.get(it.id)?.point} {it.unit}
                       </p>
                     </div>
                     <Button
                       type="button"
                       size="sm"
-                      className="shrink-0 self-start sm:self-center"
+                      className="shrink-0"
                       onClick={() =>
                         navigate(`/pengadaan?buat_pr=${encodeURIComponent(it.id)}`)
                       }

@@ -175,7 +175,7 @@ function parseDecimalInput(raw: string, maxDecimals: number, allowZero: boolean)
   }
   const commaPart = s.split(',')[1] ?? ''
   if (commaPart.length === 3) {
-    return fail('Gunakan titik untuk pemisah ribuan, bukan koma (contoh: 16.250).')
+    return fail('Gunakan titik untuk pemisah ribuan, bukan koma (contoh: 18.250).')
   }
   if ((normalized.split('.')[1] ?? '').length > maxDecimals) {
     return fail(

@@ -878,8 +878,8 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
       budgetYear,
     })
 
-    // 2.565.000 (PO-07) + USD 310 x kurs bayar 16.310 = 5.056.100 (PO-08)
-    expect(m.totalPaid).toBe(7621100)
+    // 2.565.000 (PO-07) + USD 280 x kurs bayar 18.310 = 5.126.800 (PO-08)
+    expect(m.totalPaid).toBe(7691800)
     expect(m.totalGrns).toBe(6)
     expect(m.onTimeGrns).toBe(6)
     expect(m.onTimePct).toBe(100)
@@ -957,7 +957,7 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
       eta_date: today,
     })
 
-    // Ubah pagu Alat Pertanian menjadi 2.500.000 (< komitmen 2.880.000 + dibayar 5.056.100 -> overBudget)
+    // Ubah pagu Alat Pertanian menjadi 2.500.000 (< komitmen 2.880.000 + dibayar 5.126.800 -> overBudget)
     expect(() =>
       demoUpsertProcurementBudget(DEMO_BUSINESS_WS_ID, {
         category_name: '   ',
@@ -1005,7 +1005,7 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
 
     const alatBudget = m.budgetRows.find((b) => b.category === 'Alat Pertanian')!
     expect(alatBudget.budget).toBe(2500000)
-    expect(alatBudget.used).toBe(7936100)
+    expect(alatBudget.used).toBe(8006800)
     expect(alatBudget.overBudget).toBe(true)
   })
 

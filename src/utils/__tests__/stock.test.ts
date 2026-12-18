@@ -254,7 +254,7 @@ describe('titik pesan ulang', () => {
     // 60 pcs / 30 hari x 9 hari (vendor terlama, belum pernah PO) + 10
     const p = plan({ receipts: [sale(29, 60)] })
     expect(p).toMatchObject({ source: 'usage', usageDays: 30, avgDaily: 2, leadDays: 9, point: 28 })
-    expect(describeReorderPlan(p, 'pcs')).toContain('Pemakaian 2 pcs/hari (catatan 30 hari) x lama kirim 9 hari')
+    expect(describeReorderPlan(p, 'pcs')).toContain('Pemakaian 2 pcs/hari (catatan 30 hari) × lama kirim 9 hari')
   })
 
   it('lebih dari 90 hari hanya menghitung 90 hari terakhir; nota batal dan barang rusak diabaikan', () => {

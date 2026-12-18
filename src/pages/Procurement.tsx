@@ -1,10 +1,13 @@
-import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import { useEffect, useMemo, useState, type FormEvent, type ReactNode } from 'react'
 import { createPortal } from 'react-dom'
 import { useSearchParams } from 'react-router-dom'
 import {
   AlertTriangle,
   Ban,
   CheckCircle2,
+  ChevronDown,
+  Circle,
+  Clock,
   Loader2,
   Plus,
   Printer,
@@ -14,6 +17,7 @@ import { toast } from 'sonner'
 import { useFinanceData } from '@/context/FinanceDataContext'
 import { useProcurement, useReorderPlans } from '@/hooks/useProcurement'
 import type {
+  GoodsReceipt,
   PaymentMethod,
   ProcurementStage,
   PurchaseOrder,
@@ -55,6 +59,7 @@ import {
   validateGrnInput,
   validateQuoteSelection,
   type OriginalAmount,
+  type ProcurementCaseSummary,
   type StageActionKind,
   type StageStatus,
 } from '@/utils/procurement'
@@ -82,6 +87,7 @@ import {
   PaymentPaper,
   PurchaseOrderPaper,
 } from '@/components/ProcurementPaper'
+import { DetailList } from '@/components/DetailList'
 import { ProcurementSkeleton } from '@/components/PageSkeletons'
 import { ErrorState } from '@/components/ErrorState'
 import { FadeIn, FadeTab } from '@/components/FadeUp'
@@ -174,20 +180,11 @@ function applyRfqInput(r: RfqRow): RfqRow {
   }
 }
 
-/** "USD 26,50 + ongkir USD 45,00 = USD 310,00" dalam mata uang PO. */
-function invoiceBreakdown(po: PurchaseOrder, inv: VendorInvoice): string {
-  const currency = currencyOf(po)
-  const { unitPrice, shipping } = originalPrice({ ...inv, currency })
-  const total = isForeign(po) ? (inv.total_fx ?? 0) : inv.total_amount
-  const shipText = shipping > 0 ? ` + ongkir ${formatMoney(shipping, currency)}` : ''
-  return `${formatMoney(unitPrice, currency)}${shipText} = ${formatMoney(total, currency)}`
-}
-
 /** Nilai mata uang asli, ditulis kecil di bawah angka rupiah. */
 function OriginalNote({ amount }: { amount: OriginalAmount | null }) {
   if (!amount) return null
   return (
-    <div className="text-[11px] font-normal text-muted-foreground">
+    <div className="text-xs font-normal text-muted-foreground">
       {formatMoney(amount.value, amount.currency)}
     </div>
   )
@@ -224,6 +221,312 @@ function statusBadgeClass(st: StageStatus): string {
     return 'border-transparent bg-warning-muted text-warning'
   }
   return 'border-transparent bg-secondary text-secondary-foreground'
+}
+
+type PrintPreview =
+  | { kind: 'po'; po: PurchaseOrder }
+  | { kind: 'approval'; prId: string }
+  | {
+      kind: 'payment'
+      po: PurchaseOrder
+      invoice: VendorInvoice
+      payment: VendorPayment
+    }
+
+type StageState = 'done' | 'waiting' | 'problem' | 'todo'
+
+const STAGE_ICON = {
+  done: { Icon: CheckCircle2, cls: 'text-income-foreground', label: 'Selesai' },
+  waiting: { Icon: Clock, cls: 'text-warning', label: 'Menunggu' },
+  problem: { Icon: XCircle, cls: 'text-expense-foreground', label: 'Bermasalah' },
+  todo: { Icon: Circle, cls: 'text-muted-foreground/50', label: 'Belum' },
+} as const
+
+/** Satu tahap di detail pengadaan: ringkas satu baris, rinciannya dibuka dengan klik. */
+function StageRow({
+  title,
+  summary,
+  state,
+  open,
+  children,
+}: {
+  title: string
+  summary: ReactNode
+  state: StageState
+  open: boolean
+  children?: ReactNode
+}) {
+  const { Icon, cls, label } = STAGE_ICON[state]
+  const head = (
+    <>
+      <Icon className={`h-4 w-4 shrink-0 ${cls}`} aria-hidden="true" />
+      <span className="sr-only">{label}:</span>
+      <span className={state === 'todo' ? 'text-muted-foreground' : 'font-semibold'}>
+        {title}
+      </span>
+      <span
+        className={`ml-auto min-w-0 text-right tabular-nums ${
+          state === 'problem' ? 'text-expense-foreground' : 'text-muted-foreground'
+        }`}
+      >
+        {summary}
+      </span>
+    </>
+  )
+  if (state === 'todo') {
+    return <div className="flex items-center gap-3 py-3 pr-7 text-sm">{head}</div>
+  }
+  return (
+    <details open={open} className="group">
+      <summary className="flex cursor-pointer list-none items-center gap-3 rounded-md py-3 text-sm focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring [&::-webkit-details-marker]:hidden">
+        {head}
+        <ChevronDown
+          className="h-4 w-4 shrink-0 text-muted-foreground transition-transform group-open:rotate-180"
+          aria-hidden="true"
+        />
+      </summary>
+      <div className="space-y-4 pb-5 pl-7 pt-1">{children}</div>
+    </details>
+  )
+}
+
+/** Enam tahap sekaligus jadi garis waktu. Tahap terakhir yang berjalan terbuka lebih dulu. */
+function CaseStages({
+  c,
+  onPrint,
+  onVoidGrn,
+}: {
+  c: ProcurementCaseSummary
+  onPrint: (preview: PrintPreview) => void
+  onVoidGrn: (g: GoodsReceipt) => void
+}) {
+  const { pr, quotes, activePo: po, grns, vendorInvoice: inv, vendorPayment: pay } = c
+  const currency = currencyOf(po)
+  const foreign = isForeign(po)
+  const rejected = pr.approval_status === 'rejected'
+  const approved = pr.approval_status === 'approved'
+  const invPrice = inv && originalPrice({ ...inv, currency })
+  const current = pay ? 6 : inv ? 5 : grns.length > 0 ? 4 : po ? 3 : quotes.length > 0 ? 2 : 1
+  const openAt = pr.voided_at || rejected ? 1 : current
+
+  return (
+    <div className="divide-y divide-border border-y border-border">
+      <StageRow
+        title="Permintaan"
+        open={openAt === 1}
+        state={pr.voided_at || rejected ? 'problem' : approved ? 'done' : 'waiting'}
+        summary={
+          pr.voided_at
+            ? 'Dibatalkan'
+            : rejected
+              ? 'Ditolak'
+              : approved
+                ? 'Disetujui'
+                : 'Menunggu persetujuan'
+        }
+      >
+        <DetailList
+          rows={[
+            ['Tanggal', formatDateShortID(pr.date)],
+            ['Dibutuhkan', formatDateShortID(pr.need_date)],
+            ['Jumlah', `${pr.qty} ${pr.unit}`],
+            ['Peminta', pr.requester],
+            ['Penyetuju', pr.approver],
+            ['Keperluan', pr.note, true],
+            [rejected ? 'Catatan penolakan' : 'Alasan persetujuan', pr.approval_note, true],
+            ['Alasan batal', pr.void_reason, true],
+          ]}
+        />
+        <PrintButton
+          label="Cetak persetujuan"
+          onClick={() => onPrint({ kind: 'approval', prId: pr.id })}
+        />
+      </StageRow>
+
+      <StageRow
+        title="Penawaran"
+        open={openAt === 2}
+        state={quotes.length === 0 ? 'todo' : approved ? 'done' : 'waiting'}
+        summary={
+          quotes.length === 0 ? 'Belum' : (c.chosenQuote?.vendor_name ?? `${quotes.length} vendor`)
+        }
+      >
+        <div className="space-y-3 text-sm">
+          {quotes.map((q) => (
+            <div key={q.id} className="flex items-start justify-between gap-4">
+              <div className="min-w-0">
+                <p>{q.vendor_name}</p>
+                {q.is_chosen && (
+                  <p className="mt-0.5 text-xs text-income-foreground">Dipilih</p>
+                )}
+              </div>
+              <div className="shrink-0 text-right tabular-nums">
+                {formatIDR(calcOrderTotal(pr.qty, q).totalIDR)}
+                <OriginalNote amount={getOriginalTotal(pr.qty, q)} />
+              </div>
+            </div>
+          ))}
+        </div>
+        <DetailList rows={[['Alasan bukan termurah', pr.reason_non_cheapest, true]]} />
+        {quotes.length < 2 && !pr.voided_at && !approved && (
+          <p className="text-xs text-muted-foreground">
+            Kurang dari 2 vendor, jadi perlu alasan saat disetujui.
+          </p>
+        )}
+        {c.isQuoteLocked && (
+          <p className="text-xs text-muted-foreground">Terkunci karena PO sudah terbit.</p>
+        )}
+      </StageRow>
+
+      <StageRow
+        title="Pesanan"
+        open={openAt === 3}
+        state={po ? 'done' : 'todo'}
+        summary={po ? formatIDR(po.total_amount) : 'Belum'}
+      >
+        {po && (
+          <>
+            <DetailList
+              rows={[
+                ['Nomor', po.number],
+                ['Tanggal', formatDateShortID(po.date)],
+                ['Target tiba', formatDateShortID(po.eta_date)],
+                ['Total', formatIDR(po.total_amount)],
+                [`Dalam ${currency}`, foreign && formatMoney(po.total_fx ?? 0, currency)],
+                ['Kurs PO', foreign && formatRate(po.fx_rate)],
+                ['Vendor', po.vendor_name, true],
+              ]}
+            />
+            <PrintButton label="Cetak PO" onClick={() => onPrint({ kind: 'po', po })} />
+          </>
+        )}
+      </StageRow>
+
+      <StageRow
+        title="Penerimaan"
+        open={openAt === 4}
+        state={grns.length === 0 ? 'todo' : c.isReceiveDone ? 'done' : 'waiting'}
+        summary={
+          po && grns.length > 0 ? `${c.grnQty} dari ${po.qty_ordered} ${po.unit}` : 'Belum'
+        }
+      >
+        {grns.map((g) => (
+          <div key={g.id} className="flex items-start justify-between gap-4 text-sm">
+            <div className="min-w-0">
+              <p>
+                {g.number}, {formatDateShortID(g.date)}
+              </p>
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                Diterima {g.qty_received}, ditolak {g.qty_rejected}
+              </p>
+              {g.note && <p className="mt-0.5 text-xs text-muted-foreground">{g.note}</p>}
+            </div>
+            {!pay && !po?.closed_short && (
+              <Button
+                type="button"
+                variant="link"
+                size="sm"
+                className="h-auto shrink-0 p-0 text-expense-foreground"
+                onClick={() => onVoidGrn(g)}
+                aria-label={`Batalkan ${g.number}`}
+              >
+                Batalkan
+              </Button>
+            )}
+          </div>
+        ))}
+        <DetailList rows={[['Sisa ditutup', po?.closed_short && po.close_reason, true]]} />
+      </StageRow>
+
+      <StageRow
+        title="Tagihan"
+        open={openAt === 5}
+        state={
+          !inv
+            ? 'todo'
+            : c.matchStatus === 'Selesai'
+              ? 'done'
+              : c.matchStatus === 'Bermasalah'
+                ? 'problem'
+                : 'waiting'
+        }
+        summary={
+          !inv
+            ? 'Belum'
+            : c.invoiceDiff !== 0
+              ? `Selisih ${fmtNetMoney(c.invoiceDiff, currency)}`
+              : foreign
+                ? formatMoney(inv.total_fx ?? 0, currency)
+                : formatIDR(inv.total_amount)
+        }
+      >
+        {inv && invPrice && (
+          <DetailList
+            rows={[
+              ['Nomor', inv.invoice_number],
+              ['Tanggal', formatDateShortID(inv.date)],
+              ['Jumlah ditagih', `${inv.qty_billed} ${po?.unit ?? ''}`],
+              ['Harga satuan', formatMoney(invPrice.unitPrice, currency)],
+              ['Ongkir', invPrice.shipping > 0 && formatMoney(invPrice.shipping, currency)],
+              [
+                'Total',
+                foreign ? formatMoney(inv.total_fx ?? 0, currency) : formatIDR(inv.total_amount),
+              ],
+              [
+                'Selisih',
+                c.invoiceDiff !== 0 && (
+                  <span className="text-expense-foreground">
+                    {fmtNetMoney(c.invoiceDiff, currency)}
+                  </span>
+                ),
+              ],
+              [
+                inv.resolution === 'approved_variance' ? 'Selisih disetujui' : 'Minta revisi',
+                inv.resolution_reason,
+                true,
+              ],
+            ]}
+          />
+        )}
+      </StageRow>
+
+      <StageRow
+        title="Pembayaran"
+        open={openAt === 6}
+        state={pay ? 'done' : 'todo'}
+        summary={pay ? formatIDR(pay.amount) : 'Belum'}
+      >
+        {pay && po && inv && (
+          <>
+            <DetailList
+              rows={[
+                ['Nomor', pay.number],
+                ['Tanggal', formatDateShortID(pay.date)],
+                ['Metode', formatPaymentMethod(pay.payment_method)],
+                ['Kurs bayar', pay.fx_rate && formatRate(pay.fx_rate)],
+                ['Kurs PO', pay.fx_rate && formatRate(po.fx_rate)],
+                ['Selisih kurs', pay.fx_rate && formatFxDiff(calcFxDiff(po, inv, pay.amount))],
+                ['Catatan', pay.note, true],
+              ]}
+            />
+            <PrintButton
+              label="Cetak bukti bayar"
+              onClick={() => onPrint({ kind: 'payment', po, invoice: inv, payment: pay })}
+            />
+          </>
+        )}
+      </StageRow>
+    </div>
+  )
+}
+
+function PrintButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <Button type="button" variant="outline" size="sm" onClick={onClick}>
+      <Printer className="h-4 w-4" />
+      {label}
+    </Button>
+  )
 }
 
 export default function ProcurementPage() {
@@ -348,17 +651,7 @@ export default function ProcurementPage() {
   const [submittingReason, setSubmittingReason] = useState(false)
 
   // Modal Pratinjau Cetak (PO, Lembar Persetujuan, atau Bukti Pembayaran)
-  const [printPreview, setPrintPreview] = useState<
-    | { kind: 'po'; po: PurchaseOrder }
-    | { kind: 'approval'; prId: string }
-    | {
-        kind: 'payment'
-        po: PurchaseOrder
-        invoice: VendorInvoice
-        payment: VendorPayment
-      }
-    | null
-  >(null)
+  const [printPreview, setPrintPreview] = useState<PrintPreview | null>(null)
 
   const activeItems = useMemo(
     () => items.filter((it) => !it.archived_at),
@@ -1376,7 +1669,7 @@ export default function ProcurementPage() {
               }`}
             >
               <span
-                className={`col-start-1 row-start-1 grid h-5 w-5 shrink-0 place-items-center rounded-full text-[11px] font-bold ${
+                className={`col-start-1 row-start-1 grid h-5 w-5 shrink-0 place-items-center rounded-full text-xs font-bold ${
                   active
                     ? 'bg-primary text-primary-foreground'
                     : 'bg-muted text-muted-foreground'
@@ -1389,7 +1682,7 @@ export default function ProcurementPage() {
               </span>
               <Badge
                 variant="outline"
-                className="col-start-2 row-start-1 shrink-0 justify-self-end bg-background px-1.5 text-[11px] font-bold tabular-nums"
+                className="col-start-2 row-start-1 shrink-0 justify-self-end bg-background px-1.5 text-xs font-bold tabular-nums"
               >
                 {badgeCount}
               </Badge>
@@ -2346,9 +2639,8 @@ export default function ProcurementPage() {
               <DialogHeader>
                 <DialogTitle>Bandingkan Penawaran</DialogTitle>
                 <DialogDescription>
-                  {rfqDraft.pr.number} · {rfqDraft.pr.item_name} (
-                  {rfqDraft.pr.qty} {rfqDraft.pr.unit}) · Harga acuan:{' '}
-                  {formatIDR(rfqDraft.pr.ref_price)}/{rfqDraft.pr.unit}
+                  {rfqDraft.pr.qty} {rfqDraft.pr.unit} {rfqDraft.pr.item_name},
+                  harga acuan {formatIDR(rfqDraft.pr.ref_price)}/{rfqDraft.pr.unit}
                 </DialogDescription>
               </DialogHeader>
 
@@ -2367,14 +2659,13 @@ export default function ProcurementPage() {
                           <TableHead className="w-12">Pilih</TableHead>
                           <TableHead>Vendor</TableHead>
                           <TableHead>Harga/{rfqDraft.pr.unit}</TableHead>
-                          <TableHead className="text-right">Jumlah</TableHead>
                           <TableHead>
                             {rfqDraft.rows.some(isForeign) ? 'Ongkir' : 'Ongkir (Rp)'}
                           </TableHead>
                           <TableHead className="text-right">Total</TableHead>
-                          <TableHead>Lama kirim</TableHead>
+                          <TableHead className="whitespace-nowrap text-right">Lama kirim</TableHead>
                           <TableHead>Termin</TableHead>
-                          <TableHead className="text-right">
+                          <TableHead className="whitespace-nowrap text-right">
                             Selisih acuan
                           </TableHead>
                         </TableRow>
@@ -2400,21 +2691,14 @@ export default function ProcurementPage() {
                                 <div className="font-semibold">
                                   {r.vendor_name}
                                 </div>
-                                <div className="flex flex-wrap items-center gap-1.5 text-[11px] text-muted-foreground">
-                                  <span>
-                                    {r.source_date
-                                      ? `Dari daftar harga, ${formatDateShortID(r.source_date)}`
-                                      : 'Belum ada di daftar harga'}
-                                  </span>
+                                <p className="mt-0.5 text-xs text-muted-foreground">
+                                  {r.source_date
+                                    ? `Harga per ${formatDateShortID(r.source_date)}`
+                                    : 'Belum ada di daftar harga'}
                                   {r.is_modified && (
-                                    <Badge
-                                      variant="outline"
-                                      className="border-transparent bg-warning-muted px-1.5 py-0 text-[10px] text-warning"
-                                    >
-                                      diubah
-                                    </Badge>
+                                    <span className="text-warning"> · diubah</span>
                                   )}
-                                </div>
+                                </p>
                               </TableCell>
                               <TableCell>
                                 <div className="flex items-center gap-1.5">
@@ -2449,15 +2733,12 @@ export default function ProcurementPage() {
                                       onChange={(e) =>
                                         updateRfqRow(idx, { rateRaw: rateDraft(e.target.value, currencyOf(r)) })
                                       }
-                                      placeholder="mis. 16.250"
+                                      placeholder="mis. 18.250"
                                       className="w-28 tabular-nums"
                                       aria-label={`Kurs ${r.currency} ${r.vendor_name}`}
                                     />
                                   </div>
                                 )}
-                              </TableCell>
-                              <TableCell className="text-right whitespace-nowrap tabular-nums">
-                                {rfqDraft.pr.qty} {rfqDraft.pr.unit}
                               </TableCell>
                               <TableCell>
                                 <div className="flex items-center gap-1.5">
@@ -2481,30 +2762,25 @@ export default function ProcurementPage() {
                                   />
                                 </div>
                               </TableCell>
-                              <TableCell className="text-right font-semibold tabular-nums">
+                              <TableCell className="whitespace-nowrap text-right font-semibold tabular-nums">
                                 <div>
                                   {m.total !== null ? formatIDR(m.total) : '—'}
                                 </div>
                                 <OriginalNote amount={m.original} />
                                 {m.isCheapest && (
-                                  <Badge
-                                    variant="outline"
-                                    className="mt-1 border-transparent bg-income-muted text-[10px] text-income-foreground"
-                                  >
+                                  <p className="mt-0.5 text-xs font-normal text-income-foreground">
                                     Termurah
-                                  </Badge>
+                                  </p>
                                 )}
                               </TableCell>
-                              <TableCell className="whitespace-nowrap">
+                              <TableCell className="whitespace-nowrap text-right tabular-nums">
                                 {r.lead_days ? `${r.lead_days} hari` : '—'}
                               </TableCell>
-                              <TableCell>
-                                <Badge variant="outline" className="whitespace-nowrap">
-                                  {r.payment_term}
-                                </Badge>
+                              <TableCell className="whitespace-nowrap">
+                                {r.payment_term}
                               </TableCell>
                               <TableCell
-                                className={`text-right font-semibold tabular-nums ${
+                                className={`whitespace-nowrap text-right tabular-nums ${
                                   m.diffRef === null
                                     ? ''
                                     : m.diffRef <= 0
@@ -2533,7 +2809,7 @@ export default function ProcurementPage() {
                       return (
                         <div
                           key={r.vendor_id}
-                          className="space-y-2.5 rounded-lg border border-border p-3"
+                          className="space-y-3 rounded-lg border border-border p-4"
                         >
                           <div className="flex items-start justify-between gap-2">
                             <div className="flex items-center gap-2">
@@ -2549,28 +2825,21 @@ export default function ProcurementPage() {
                                 {r.vendor_name}
                               </Label>
                             </div>
-                            {m.isCheapest ? (
-                              <Badge
-                                variant="outline"
-                                className="border-transparent bg-income-muted text-income-foreground"
-                              >
+                            {m.isCheapest && (
+                              <span className="shrink-0 text-xs text-income-foreground">
                                 Termurah
-                              </Badge>
-                            ) : (
-                              <Badge variant="outline" className="shrink-0 whitespace-nowrap">
-                                {r.payment_term}
-                              </Badge>
+                              </span>
                             )}
                           </div>
-                          <p className="text-[11px] text-muted-foreground">
+                          <p className="text-xs text-muted-foreground">
                             {r.source_date
-                              ? `Dari daftar harga, ${formatDateShortID(r.source_date)}`
+                              ? `Harga per ${formatDateShortID(r.source_date)}`
                               : 'Belum ada di daftar harga'}
-                            {r.is_modified ? ' · diubah' : ''}
+                            {r.is_modified && <span className="text-warning"> · diubah</span>}
                           </p>
                           <div className="grid grid-cols-2 gap-2">
                             <div className="space-y-1">
-                              <Label className="text-[11px] text-muted-foreground">
+                              <Label className="text-xs text-muted-foreground">
                                 Harga/{rfqDraft.pr.unit}
                                 {isForeign(r) && ` (${r.currency})`}
                               </Label>
@@ -2588,7 +2857,7 @@ export default function ProcurementPage() {
                               />
                             </div>
                             <div className="space-y-1">
-                              <Label className="text-[11px] text-muted-foreground">
+                              <Label className="text-xs text-muted-foreground">
                                 Ongkir ({currencyLabel(currencyOf(r))})
                               </Label>
                               <Input
@@ -2608,7 +2877,7 @@ export default function ProcurementPage() {
                               <div className="col-span-2 space-y-1">
                                 <Label
                                   htmlFor={`rfq-rate-mob-${idx}`}
-                                  className="text-[11px] text-muted-foreground"
+                                  className="text-xs text-muted-foreground"
                                 >
                                   Kurs (Rp per 1 {r.currency})
                                 </Label>
@@ -2620,27 +2889,27 @@ export default function ProcurementPage() {
                                   onChange={(e) =>
                                     updateRfqRow(idx, { rateRaw: rateDraft(e.target.value, currencyOf(r)) })
                                   }
-                                  placeholder="mis. 16.250"
+                                  placeholder="mis. 18.250"
                                   className="tabular-nums"
                                 />
                               </div>
                             )}
                           </div>
-                          <div className="flex justify-between text-xs text-muted-foreground">
-                            <span>
-                              Total:{' '}
-                              <b className="tabular-nums text-foreground">
-                                {m.total !== null ? formatIDR(m.total) : '—'}
-                              </b>
-                              <OriginalNote amount={m.original} />
-                            </span>
-                            <span>
-                              Selisih acuan:{' '}
-                              <b className="tabular-nums text-foreground">
-                                {m.diffRef === null ? '—' : fmtNet(m.diffRef)}
-                              </b>
-                            </span>
-                          </div>
+                          <DetailList
+                            className="sm:grid-cols-2"
+                            rows={[
+                              [
+                                'Total',
+                                <span key="total" className="font-semibold">
+                                  {m.total !== null ? formatIDR(m.total) : '—'}
+                                  <OriginalNote amount={m.original} />
+                                </span>,
+                              ],
+                              ['Selisih acuan', m.diffRef === null ? '—' : fmtNet(m.diffRef)],
+                              ['Lama kirim', r.lead_days ? `${r.lead_days} hari` : '—'],
+                              ['Termin', r.payment_term],
+                            ]}
+                          />
                         </div>
                       )
                     })}
@@ -2709,23 +2978,23 @@ export default function ProcurementPage() {
                 </DialogDescription>
               </DialogHeader>
               <form onSubmit={handleIssuePo} className="space-y-3">
-                <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 p-3 text-xs">
-                  <div className="flex justify-between gap-2">
+                <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-4 text-sm">
+                  <div className="flex justify-between gap-4">
                     <span className="text-muted-foreground">Barang</span>
-                    <span className="font-semibold">
+                    <span className="text-right">
                       {poCase.pr.item_name} ({poCase.pr.qty} {poCase.pr.unit})
                     </span>
                   </div>
-                  <div className="flex justify-between gap-2">
+                  <div className="flex justify-between gap-4">
                     <span className="text-muted-foreground">Vendor</span>
-                    <span className="font-semibold">
+                    <span className="text-right">
                       {poCase.chosenQuote?.vendor_name} (
                       {poCase.chosenQuote?.payment_term ?? 'Net 14'})
                     </span>
                   </div>
-                  <div className="flex justify-between gap-2">
+                  <div className="flex justify-between gap-4">
                     <span className="text-muted-foreground">Total PO</span>
-                    <div className="text-right font-bold tabular-nums">
+                    <div className="text-right font-semibold tabular-nums">
                       {poCase.chosenQuote
                         ? formatIDR(
                             calcOrderTotal(poCase.pr.qty, poCase.chosenQuote).totalIDR,
@@ -2740,13 +3009,13 @@ export default function ProcurementPage() {
                   </div>
                   {isForeign(poCase.chosenQuote) && (
                     <>
-                      <div className="flex justify-between gap-2">
+                      <div className="flex justify-between gap-4">
                         <span className="text-muted-foreground">Kurs PO</span>
-                        <span className="font-semibold tabular-nums">
+                        <span className="text-right tabular-nums">
                           {formatRate(poCase.chosenQuote?.fx_rate)}
                         </span>
                       </div>
-                      <p className="text-muted-foreground">
+                      <p className="text-xs text-muted-foreground">
                         Kurs ini terkunci setelah PO terbit. Untuk menggantinya, ubah
                         dulu di penawaran (perlu disetujui ulang).
                       </p>
@@ -2829,320 +3098,30 @@ export default function ProcurementPage() {
             <>
               <DialogHeader>
                 <DialogTitle>
-                  {activeCase.pr.number} — {activeCase.pr.item_name}
+                  {activeCase.pr.item_name}
                 </DialogTitle>
                 <DialogDescription>
-                  {activeCase.pr.qty} {activeCase.pr.unit} · Peminta:{' '}
-                  {activeCase.pr.requester} · Penyetuju:{' '}
-                  {activeCase.pr.approver}
+                  {activeCase.pr.number} · {activeCase.pr.qty} {activeCase.pr.unit}
                 </DialogDescription>
               </DialogHeader>
 
-              <div className="space-y-3">
-                {/* Timeline 6 tahap aktif Fase 4 */}
-                <div className="flex flex-wrap items-center gap-1.5 text-xs">
-                  {(
-                    [
-                      'Permintaan',
-                      'Penawaran',
-                      'Pesanan',
-                      'Penerimaan',
-                      'Tagihan',
-                      'Pembayaran',
-                    ] as const
-                  ).map((step, i) => {
-                    const stageIdx = activeCase.vendorPayment
-                      ? 7
-                      : activeCase.vendorInvoice
-                        ? 5
-                        : activeCase.grnQty > 0
-                          ? 4
-                          : activeCase.activePo
-                            ? 3
-                            : activeCase.quotes.length > 0
-                              ? 2
-                              : 1
-                    const done = !activeCase.pr.voided_at && i + 1 < stageIdx
-                    const current =
-                      !activeCase.pr.voided_at && i + 1 === stageIdx
-                    return (
-                      <div key={step} className="flex items-center gap-1.5">
-                        {i > 0 && (
-                          <span className="text-muted-foreground">→</span>
-                        )}
-                        <Badge
-                          variant="outline"
-                          className={
-                            done
-                              ? 'border-transparent bg-income-muted text-income-foreground'
-                              : current
-                                ? 'border-primary bg-secondary text-secondary-foreground'
-                                : 'text-muted-foreground'
-                          }
-                        >
-                          {step}
-                        </Badge>
-                      </div>
-                    )
-                  })}
-                </div>
-
-                {/* Box 1: Permintaan & Persetujuan */}
-                <div className="space-y-1.5 rounded-lg border border-border p-3 text-xs">
-                  <div className="flex items-center justify-between gap-2">
-                    <span className="font-semibold text-sm">
-                      Permintaan &amp; Persetujuan
-                    </span>
-                    <Badge
-                      variant="outline"
-                      className={statusBadgeClass(
-                        activeCase.pr.voided_at ||
-                          activeCase.pr.approval_status === 'rejected'
-                          ? 'Bermasalah'
-                          : activeCase.pr.approval_status === 'approved'
-                            ? 'Selesai'
-                            : 'Menunggu',
-                      )}
-                    >
-                      {activeCase.pr.voided_at
-                        ? 'Dibatalkan'
-                        : activeCase.pr.approval_status === 'approved'
-                          ? 'Disetujui'
-                          : activeCase.pr.approval_status === 'rejected'
-                            ? 'Ditolak'
-                            : 'Menunggu'}
-                    </Badge>
-                  </div>
-                  <p className="text-muted-foreground">
-                    Tanggal {formatDateShortID(activeCase.pr.date)} · Butuh{' '}
-                    {formatDateShortID(activeCase.pr.need_date)}
-                    {activeCase.pr.note ? ` · ${activeCase.pr.note}` : ''}
-                    {activeCase.pr.void_reason
-                      ? ` · Alasan batal: ${activeCase.pr.void_reason}`
-                      : ''}
-                  </p>
-                  {activeCase.pr.approval_note && (
-                    <p className="text-muted-foreground">
-                      {activeCase.pr.approval_status === 'rejected'
-                        ? 'Catatan penolakan'
-                        : 'Alasan persetujuan'}
-                      : {activeCase.pr.approval_note}
-                    </p>
-                  )}
-                </div>
-
-                {/* Box 2: Penawaran */}
-                {activeCase.quotes.length > 0 && (
-                  <div className="space-y-1.5 rounded-lg border border-border p-3 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-sm">Penawaran</span>
-                      {activeCase.isQuoteLocked && (
-                        <Badge variant="outline">Terkunci</Badge>
-                      )}
-                    </div>
-                    <div className="space-y-1">
-                      {activeCase.quotes.map((q) => (
-                        <div
-                          key={q.id}
-                          className="flex items-center justify-between gap-2"
-                        >
-                          <span className={q.is_chosen ? 'font-semibold' : ''}>
-                            {q.is_chosen ? '✓ ' : ''}
-                            {q.vendor_name}
-                          </span>
-                          <div className="shrink-0 text-right font-semibold tabular-nums">
-                            {formatIDR(calcOrderTotal(activeCase.pr.qty, q).totalIDR)}
-                            <OriginalNote amount={getOriginalTotal(activeCase.pr.qty, q)} />
-                          </div>
-                        </div>
-                      ))}
-                    </div>
-                    {activeCase.quotes.length < 2 &&
-                      !activeCase.pr.voided_at &&
-                      activeCase.pr.approval_status !== 'approved' && (
-                        <p className="text-muted-foreground">
-                          Penawaran kurang dari 2 vendor memerlukan alasan saat disetujui.
-                        </p>
-                      )}
-                    {activeCase.pr.reason_non_cheapest && (
-                      <p className="text-muted-foreground">
-                        Alasan non-termurah: {activeCase.pr.reason_non_cheapest}
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {/* Box 3: Pesanan (PO) & Penerimaan (GRN) */}
-                {activeCase.activePo && (
-                  <div className="space-y-1.5 rounded-lg border border-border p-3 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-sm">
-                        Pesanan {activeCase.activePo.number} · Diterima{' '}
-                        {activeCase.grnQty}/{activeCase.activePo.qty_ordered}{' '}
-                        {activeCase.activePo.unit}
-                      </span>
-                      <Badge
-                        variant="outline"
-                        className={statusBadgeClass(
-                          activeCase.isReceiveDone ? 'Selesai' : 'Menunggu',
-                        )}
-                      >
-                        {activeCase.isReceiveDone ? 'Selesai' : 'Menunggu'}
-                      </Badge>
-                    </div>
-                    <p className="text-muted-foreground">
-                      {activeCase.activePo.vendor_name} · Tanggal{' '}
-                      {formatDateShortID(activeCase.activePo.date)} · ETA{' '}
-                      {formatDateShortID(activeCase.activePo.eta_date)} · Total{' '}
-                      <b className="tabular-nums text-foreground">
-                        {formatIDR(activeCase.activePo.total_amount)}
-                      </b>
-                      {isForeign(activeCase.activePo) &&
-                        ` (${formatMoney(
-                          activeCase.activePo.total_fx ?? 0,
-                          currencyOf(activeCase.activePo),
-                        )} · kurs ${formatRate(activeCase.activePo.fx_rate)})`}
-                    </p>
-                    {activeCase.activePo.closed_short && (
-                      <p className="text-muted-foreground">
-                        Sisa ditutup: {activeCase.activePo.close_reason}
-                      </p>
-                    )}
-                    {activeCase.grns.length === 0 ? (
-                      <p className="text-muted-foreground">
-                        Belum ada penerimaan barang.
-                      </p>
-                    ) : (
-                      <div className="space-y-1 pt-1">
-                        {activeCase.grns.map((g) => (
-                          <div
-                            key={g.id}
-                            className="flex items-center justify-between gap-2"
-                          >
-                            <span>
-                              <b>{g.number}</b> ({formatDateShortID(g.date)}):
-                              Terima {g.qty_received}, Tolak {g.qty_rejected}
-                              {g.note ? ` · ${g.note}` : ''}
-                            </span>
-                            {!activeCase.vendorPayment &&
-                              !activeCase.activePo?.closed_short && (
-                                <Button
-                                  type="button"
-                                  variant="link"
-                                  size="sm"
-                                  className="h-auto p-0 text-xs text-expense-foreground"
-                                  onClick={() =>
-                                    openReasonDialog({
-                                      kind: 'grn',
-                                      id: g.id,
-                                      title: `Batalkan ${g.number}?`,
-                                      description:
-                                        'Stok barang dikurangi kembali dan mutasi dicatat di buku stok.',
-                                      submitLabel: 'Batalkan',
-                                      destructive: true,
-                                      placeholder: 'mis. Salah catat jumlah',
-                                    })
-                                  }
-                                >
-                                  Batalkan
-                                </Button>
-                              )}
-                          </div>
-                        ))}
-                      </div>
-                    )}
-                  </div>
-                )}
-
-                {/* Box 4: Tagihan Vendor */}
-                {activeCase.activePo && activeCase.vendorInvoice && (
-                  <div className="space-y-1.5 rounded-lg border border-border p-3 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-sm">
-                        Tagihan {activeCase.vendorInvoice.invoice_number}
-                      </span>
-                      <Badge
-                        variant="outline"
-                        className={statusBadgeClass(activeCase.matchStatus)}
-                      >
-                        {activeCase.matchStatus}
-                      </Badge>
-                    </div>
-                    <p>
-                      Ditagih:{' '}
-                      <b className="tabular-nums">
-                        {activeCase.vendorInvoice.qty_billed} ×{' '}
-                        {invoiceBreakdown(activeCase.activePo, activeCase.vendorInvoice)}
-                      </b>
-                      {activeCase.invoiceDiff !== 0 && (
-                        <span className="ml-2 font-semibold text-expense-foreground">
-                          (Selisih{' '}
-                          {fmtNetMoney(
-                            activeCase.invoiceDiff,
-                            currencyOf(activeCase.activePo),
-                          )}
-                          )
-                        </span>
-                      )}
-                    </p>
-                    {activeCase.vendorInvoice.resolution_reason && (
-                      <p className="text-muted-foreground">
-                        Keputusan:{' '}
-                        {activeCase.vendorInvoice.resolution ===
-                        'approved_variance'
-                          ? 'Selisih disetujui'
-                          : 'Minta revisi'}{' '}
-                        — {activeCase.vendorInvoice.resolution_reason}
-                      </p>
-                    )}
-                  </div>
-                )}
-
-                {/* Box 5: Pembayaran */}
-                {activeCase.vendorPayment && (
-                  <div className="space-y-1.5 rounded-lg border border-border p-3 text-xs">
-                    <div className="flex items-center justify-between gap-2">
-                      <span className="font-semibold text-sm">
-                        Pembayaran {activeCase.vendorPayment.number}
-                      </span>
-                      <Badge
-                        variant="outline"
-                        className={statusBadgeClass('Selesai')}
-                      >
-                        Selesai
-                      </Badge>
-                    </div>
-                    <p className="text-muted-foreground">
-                      {formatDateShortID(activeCase.vendorPayment.date)} ·{' '}
-                      {formatPaymentMethod(
-                        activeCase.vendorPayment.payment_method,
-                      )}{' '}
-                      ·{' '}
-                      <b className="tabular-nums text-foreground">
-                        {formatIDR(activeCase.vendorPayment.amount)}
-                      </b>
-                      {activeCase.vendorPayment.note
-                        ? ` · ${activeCase.vendorPayment.note}`
-                        : ''}
-                    </p>
-                    {activeCase.vendorPayment.fx_rate &&
-                      activeCase.activePo &&
-                      activeCase.vendorInvoice && (
-                        <p className="text-muted-foreground">
-                          Kurs bayar {formatRate(activeCase.vendorPayment.fx_rate)} (kurs
-                          PO {formatRate(activeCase.activePo.fx_rate)}) ·{' '}
-                          {formatFxDiff(
-                            calcFxDiff(
-                              activeCase.activePo,
-                              activeCase.vendorInvoice,
-                              activeCase.vendorPayment.amount,
-                            ),
-                          )}
-                        </p>
-                      )}
-                  </div>
-                )}
-              </div>
+              <CaseStages
+                key={activeCase.pr.id}
+                c={activeCase}
+                onPrint={setPrintPreview}
+                onVoidGrn={(g) =>
+                  openReasonDialog({
+                    kind: 'grn',
+                    id: g.id,
+                    title: `Batalkan ${g.number}?`,
+                    description:
+                      'Stok barang dikurangi kembali dan mutasi dicatat di buku stok.',
+                    submitLabel: 'Batalkan',
+                    destructive: true,
+                    placeholder: 'mis. Salah catat jumlah',
+                  })
+                }
+              />
 
               <DialogFooter className="flex-wrap gap-2 sm:justify-between">
                 <div className="flex flex-wrap gap-2">
@@ -3218,56 +3197,6 @@ export default function ProcurementPage() {
                 </div>
 
                 <div className="flex flex-wrap gap-2">
-                  <Button
-                    type="button"
-                    variant="outline"
-                    onClick={() =>
-                      setPrintPreview({
-                        kind: 'approval',
-                        prId: activeCase.pr.id,
-                      })
-                    }
-                  >
-                    <Printer className="h-4 w-4" />
-                    Cetak persetujuan
-                  </Button>
-
-                  {activeCase.activePo && (
-                    <Button
-                      type="button"
-                      variant="outline"
-                      onClick={() =>
-                        setPrintPreview({
-                          kind: 'po',
-                          po: activeCase.activePo!,
-                        })
-                      }
-                    >
-                      <Printer className="h-4 w-4" />
-                      Cetak PO
-                    </Button>
-                  )}
-
-                  {activeCase.activePo &&
-                    activeCase.vendorInvoice &&
-                    activeCase.vendorPayment && (
-                      <Button
-                        type="button"
-                        variant="outline"
-                        onClick={() =>
-                          setPrintPreview({
-                            kind: 'payment',
-                            po: activeCase.activePo!,
-                            invoice: activeCase.vendorInvoice!,
-                            payment: activeCase.vendorPayment!,
-                          })
-                        }
-                      >
-                        <Printer className="h-4 w-4" />
-                        Cetak bukti bayar
-                      </Button>
-                    )}
-
                   {!activeCase.pr.voided_at && !activeCase.activePo && (
                     <Button
                       type="button"
@@ -3558,18 +3487,18 @@ export default function ProcurementPage() {
                 </DialogDescription>
               </DialogHeader>
               <form onSubmit={handleSaveGrn} className="space-y-3">
-                <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 p-3 text-xs">
-                  <div className="flex justify-between gap-2">
+                <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-4 text-sm">
+                  <div className="flex justify-between gap-4">
                     <span className="text-muted-foreground">Barang</span>
-                    <span className="font-semibold">
+                    <span className="text-right">
                       {grnContext.po.item_name}
                     </span>
                   </div>
-                  <div className="flex justify-between gap-2">
+                  <div className="flex justify-between gap-4">
                     <span className="text-muted-foreground">
                       Diterima / Pesan
                     </span>
-                    <span className="font-semibold tabular-nums">
+                    <span className="text-right tabular-nums">
                       {grnContext.received} / {grnContext.po.qty_ordered}{' '}
                       {grnContext.po.unit} (Sisa {grnContext.remaining})
                     </span>
@@ -3744,8 +3673,8 @@ export default function ProcurementPage() {
                     className="tabular-nums"
                   />
                 </div>
-                <div className="space-y-1 rounded-lg border border-border bg-muted/40 p-3 text-xs">
-                  <div className="flex justify-between gap-2">
+                <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-4 text-sm">
+                  <div className="flex justify-between gap-4">
                     <span className="text-muted-foreground">
                       Diterima ({vinvContext.grnQty} ×{' '}
                       {formatMoney(
@@ -3754,28 +3683,28 @@ export default function ProcurementPage() {
                       )}
                       )
                     </span>
-                    <span className="font-semibold tabular-nums">
+                    <span className="text-right tabular-nums">
                       {formatMoney(vinvContext.expected.goods, vinvContext.currency)}
                     </span>
                   </div>
-                  <div className="flex justify-between gap-2">
+                  <div className="flex justify-between gap-4">
                     <span className="text-muted-foreground">Ongkir di PO</span>
-                    <span className="font-semibold tabular-nums">
+                    <span className="text-right tabular-nums">
                       {formatMoney(vinvContext.expected.shipping, vinvContext.currency)}
                     </span>
                   </div>
-                  <div className="flex justify-between gap-2">
+                  <div className="flex justify-between gap-4">
                     <span className="text-muted-foreground">Ditagih</span>
-                    <span className="font-semibold tabular-nums">
+                    <span className="text-right tabular-nums">
                       {vinvContext.billedTotal !== null
                         ? formatMoney(vinvContext.billedTotal, vinvContext.currency)
                         : '—'}
                     </span>
                   </div>
-                  <div className="flex justify-between gap-2">
+                  <div className="flex justify-between gap-4">
                     <span className="text-muted-foreground">Selisih</span>
                     <span
-                      className={`font-bold tabular-nums ${
+                      className={`font-semibold tabular-nums ${
                         vinvContext.diff === null
                           ? ''
                           : vinvContext.diff === 0
@@ -3831,48 +3760,48 @@ export default function ProcurementPage() {
                 </DialogDescription>
               </DialogHeader>
               <form onSubmit={handlePaySubmit} className="space-y-3">
-                <div className="space-y-1.5 rounded-lg border border-border bg-muted/40 p-3 text-xs">
-                  <div className="flex justify-between gap-2">
+                <div className="space-y-2 rounded-lg border border-border bg-muted/40 p-4 text-sm">
+                  <div className="flex justify-between gap-4">
                     <span className="text-muted-foreground">Vendor</span>
-                    <span className="font-semibold">
+                    <span className="text-right">
                       {payContext.po.vendor_name}
                     </span>
                   </div>
-                  <div className="flex justify-between gap-2">
+                  <div className="flex justify-between gap-4">
                     <span className="text-muted-foreground">Barang</span>
-                    <span className="font-semibold">
+                    <span className="text-right">
                       {payContext.inv.qty_billed} {payContext.po.unit}{' '}
                       {payContext.po.item_name}
                     </span>
                   </div>
-                  <div className="flex justify-between gap-2">
+                  <div className="flex justify-between gap-4">
                     <span className="text-muted-foreground">Kategori</span>
-                    <span className="font-semibold">
+                    <span className="text-right">
                       {payContext.categoryName}
                     </span>
                   </div>
                   {isForeign(payContext.po) && (
                     <>
-                      <div className="flex justify-between gap-2">
+                      <div className="flex justify-between gap-4">
                         <span className="text-muted-foreground">Tagihan</span>
-                        <span className="font-semibold tabular-nums">
+                        <span className="text-right tabular-nums">
                           {formatMoney(
                             payContext.inv.total_fx ?? 0,
                             currencyOf(payContext.po),
                           )}
                         </span>
                       </div>
-                      <div className="flex justify-between gap-2">
+                      <div className="flex justify-between gap-4">
                         <span className="text-muted-foreground">
                           Nilai pada kurs PO ({formatRate(payContext.po.fx_rate)})
                         </span>
-                        <span className="font-semibold tabular-nums">
+                        <span className="text-right tabular-nums">
                           {formatIDR(payContext.info.payableAmount)}
                         </span>
                       </div>
                     </>
                   )}
-                  <div className="flex justify-between gap-2 pt-1 text-sm font-bold">
+                  <div className="flex justify-between gap-4 pt-1 font-semibold">
                     <span>Jumlah bayar</span>
                     <span className="tabular-nums text-expense-foreground">
                       {payPreview ? `−${formatIDR(payPreview.amount)}` : 'Isi kurs dulu'}
@@ -3880,7 +3809,7 @@ export default function ProcurementPage() {
                   </div>
                   {isForeign(payContext.po) && payPreview && (
                     <p
-                      className={`text-right font-semibold ${
+                      className={`text-right text-xs ${
                         payPreview.fxDiff > 0
                           ? 'text-expense-foreground'
                           : payPreview.fxDiff < 0
@@ -3909,7 +3838,7 @@ export default function ProcurementPage() {
                       placeholder="Salin dari bukti transfer bank"
                       className="tabular-nums"
                     />
-                    <p className="text-[11px] text-muted-foreground">
+                    <p className="text-xs text-muted-foreground">
                       Biaya admin bank tidak termasuk; catat terpisah di Transaksi.
                     </p>
                   </div>

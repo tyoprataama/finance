@@ -333,7 +333,7 @@ export function describeReorderPlan(plan: ReorderPlan, unit: string): string {
   const incoming =
     plan.onOrder > 0 ? ` Sedang dipesan ${fmt(plan.onOrder)} ${unit}, ikut dihitung.` : ''
   if (plan.source === 'usage') {
-    return `Pemakaian ${fmt(plan.avgDaily)} ${unit}/hari (catatan ${plan.usageDays} hari) x lama kirim ${plan.leadDays} hari + stok minimum ${fmt(plan.minStock)} ${unit}, dibulatkan ke atas.${incoming}`
+    return `Pemakaian ${fmt(plan.avgDaily)} ${unit}/hari (catatan ${plan.usageDays} hari) × lama kirim ${plan.leadDays} hari + stok minimum ${fmt(plan.minStock)} ${unit}, dibulatkan ke atas.${incoming}`
   }
   const why =
     plan.usageDays < USAGE_MIN_DAYS

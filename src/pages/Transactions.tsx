@@ -80,6 +80,8 @@ const NONE_VALUE = '__none__'
 
 function DailyTotals({ items }: { items: Transaction[] }) {
   const active = items.filter((t) => !t.voided_at)
+  // Satu transaksi sehari: totalnya sama dengan barisnya, jadi tidak diulang
+  if (active.length < 2) return null
   const incomeTotal = active
     .filter((t) => t.type === 'income')
     .reduce((sum, t) => sum + Math.abs(Number(t.amount) || 0), 0)
@@ -88,7 +90,7 @@ function DailyTotals({ items }: { items: Transaction[] }) {
     .reduce((sum, t) => sum + Math.abs(Number(t.amount) || 0), 0)
 
   return (
-    <div className="flex items-center gap-3 text-xs font-semibold tabular-nums">
+    <div className="flex items-center gap-3 text-xs tabular-nums">
       {incomeTotal > 0 && (
         <span className="text-income-foreground">{fmtIn(incomeTotal)}</span>
       )}
@@ -99,32 +101,39 @@ function DailyTotals({ items }: { items: Transaction[] }) {
   )
 }
 
+/** Judul ringkas untuk daftar. Catatan lengkap tetap ada di dialog transaksi. */
+function txTitle(t: Transaction): string {
+  return (t.note ?? '')
+    .replace(t.counterparty ? ` (${t.counterparty})` : '', '')
+    .replace(/ · [A-Z]{3} [\d.,]+ x kurs [\d.,]+$/, '')
+    .trim()
+}
+
 function TransactionRowButton({
   t,
   cat,
-  showDate = false,
   onEdit,
 }: {
   t: Transaction
   cat?: Category | null
-  showDate?: boolean
   onEdit: (t: Transaction) => void
 }) {
   const income = t.type === 'income'
   const voided = Boolean(t.voided_at)
+  const catName = cat?.name ?? 'Tanpa Kategori'
+  const title = txTitle(t)
 
   return (
     <Button
       type="button"
       variant="ghost"
       onClick={() => onEdit(t)}
-      aria-label="Edit transaksi"
-      className={`h-auto w-full items-start justify-start gap-3 rounded-none px-4 py-3 text-left font-normal whitespace-normal ${
+      className={`h-auto w-full items-center justify-start gap-3 rounded-none px-4 py-3 text-left font-normal whitespace-normal ${
         voided ? 'opacity-60' : ''
       }`}
     >
       <span
-        className={`mt-0.5 grid h-9 w-9 shrink-0 place-items-center rounded-full ${
+        className={`grid h-9 w-9 shrink-0 place-items-center rounded-full ${
           income
             ? 'bg-income-muted text-income-foreground'
             : 'bg-expense-muted text-expense-foreground'
@@ -137,48 +146,35 @@ function TransactionRowButton({
         )}
       </span>
 
-      <div className="min-w-0 flex-1 overflow-hidden">
+      <div className="grid min-w-0 flex-1 grid-cols-[minmax(0,1fr)_auto] gap-x-4 gap-y-1 md:grid-cols-[minmax(0,1fr)_5rem_8rem] md:items-center">
         <p
-          className={`break-words text-sm font-medium leading-snug text-foreground ${
+          title={t.note ?? undefined}
+          className={`line-clamp-2 break-words text-sm leading-snug text-foreground md:line-clamp-1 ${
             voided ? 'line-through' : ''
           }`}
         >
-          {t.note?.trim() || (cat?.name ?? 'Tanpa Kategori')}
+          {title || catName}
         </p>
-        <div className="mt-0.5 flex flex-wrap items-center gap-2 text-xs text-muted-foreground">
+        <span className="hidden text-xs text-muted-foreground md:row-span-2 md:block">
+          {t.payment_method && formatPaymentMethod(t.payment_method)}
+        </span>
+        <span
+          className={`whitespace-nowrap text-right text-sm font-semibold leading-snug tabular-nums md:row-span-2 ${
+            voided ? 'line-through' : ''
+          } ${income ? 'text-income-foreground' : 'text-expense-foreground'}`}
+        >
+          {income ? fmtIn(Number(t.amount)) : fmtOut(Number(t.amount))}
+        </span>
+        <p className="col-span-2 flex min-w-0 items-center gap-1.5 text-xs text-muted-foreground md:col-span-1">
           <span
             className="h-2 w-2 shrink-0 rounded-full"
             style={{ backgroundColor: cat?.color ?? '#7D7A75' }}
           />
-          <span>{cat?.name ?? 'Tanpa Kategori'}</span>
-          {t.counterparty && <span>· {t.counterparty}</span>}
-          {t.payment_method && (
-            <span>· {formatPaymentMethod(t.payment_method)}</span>
-          )}
-          {showDate && <span>· {formatDateShortID(t.date)}</span>}
-          {voided && (
-            <Badge
-              variant="outline"
-              className="border-transparent bg-expense-muted text-expense-foreground"
-            >
-              Dibatalkan
-            </Badge>
-          )}
-        </div>
-        {voided && t.void_reason && (
-          <p className="mt-0.5 break-words text-xs leading-snug text-muted-foreground">
-            Alasan: {t.void_reason}
-          </p>
-        )}
+          <span className="truncate">
+            {[voided && 'Dibatalkan', catName, t.counterparty].filter(Boolean).join(' · ')}
+          </span>
+        </p>
       </div>
-
-      <span
-        className={`mt-0.5 shrink-0 whitespace-nowrap text-sm font-semibold tabular-nums ${
-          voided ? 'line-through' : ''
-        } ${income ? 'text-income-foreground' : 'text-expense-foreground'}`}
-      >
-        {income ? fmtIn(Number(t.amount)) : fmtOut(Number(t.amount))}
-      </span>
     </Button>
   )
 }
@@ -833,7 +829,6 @@ export default function TransactionsPage() {
                                 ? catMap.get(t.category_id)
                                 : undefined
                             }
-                            showDate
                             onEdit={handleEdit}
                           />
                         ))}
