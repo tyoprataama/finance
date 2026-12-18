@@ -16,11 +16,22 @@ import type {
   VendorInvoice,
   VendorPayment,
   VendorPrice,
+  Currency,
 } from '@/types'
+import {
+  DEFAULT_COUNTRY,
+  buildPriceFields,
+  currencyOf,
+  isForeign,
+  originalPrice,
+  roundMoney,
+  toIDR,
+  type PriceFields,
+} from './currency'
 
 /** Pembulatan nilai baris (qty x harga satuan) ke rupiah bulat agar sama dengan SQL round(..., 0). */
 export function calcLineAmount(qty: number, unitPrice: number): number {
-  return Math.round((Number(qty) || 0) * Math.round(Number(unitPrice) || 0))
+  return roundMoney((Number(qty) || 0) * Math.round(Number(unitPrice) || 0), 'IDR')
 }
 
 /** Aturan 6.4: Ongkir hanya dihitung sekali per PO; total = bulat(qty * harga) + ongkir. */
@@ -32,24 +43,64 @@ export function calcQuoteTotal(
   return calcLineAmount(qty, unitPrice) + Math.max(0, Math.round(Number(shipping) || 0))
 }
 
-/** Selisih total terhadap harga acuan (total penawaran - (qty * harga acuan)). Negatif berarti lebih murah/hemat. */
-export function calcRefDiff(
-  qty: number,
-  unitPrice: number,
-  shipping: number,
-  refPrice: number,
+export interface OrderTotal {
+  currency: Currency
+  /** Barang, ongkir, dan total dalam mata uang asli. */
+  goods: number
+  shipping: number
+  total: number
+  totalIDR: number
+}
+
+/**
+ * SATU-SATUNYA rumus total penawaran/PO/tagihan, sama dengan finance_calc_total_idr di Migrasi 10.
+ * Mata uang asing: total dihitung dalam mata uang asli, baru dikali kurs dan dibulatkan sekali.
+ * Jangan menghitung ulang dari unit_price rupiah karena sudah dibulatkan per satuan.
+ */
+export function calcOrderTotal(qty: number, row: PriceFields): OrderTotal {
+  const { currency, unitPrice, shipping } = originalPrice(row)
+  if (currency === 'IDR') {
+    const total = calcQuoteTotal(qty, unitPrice, shipping)
+    const goods = calcLineAmount(qty, unitPrice)
+    return { currency, goods, shipping: total - goods, total, totalIDR: total }
+  }
+  const goods = roundMoney((Number(qty) || 0) * unitPrice, currency)
+  const total = roundMoney(goods + shipping, currency)
+  return { currency, goods, shipping, total, totalIDR: toIDR(total, Number(row.fx_rate) || 0) }
+}
+
+/** Total tagihan: rupiah pada kurs PO dan nilai mata uang asli. */
+type InvoiceTotals = Pick<VendorInvoice, 'total_amount' | 'total_fx'>
+
+/** Rupiah yang keluar: tagihan rupiah apa adanya, tagihan asing dikali kurs saat bayar. */
+export function calcPaymentAmount(
+  po: Pick<PurchaseOrder, 'currency'>,
+  inv: InvoiceTotals,
+  payRate?: number | null,
 ): number {
-  return calcQuoteTotal(qty, unitPrice, shipping) - calcLineAmount(qty, refPrice)
+  if (!isForeign(po)) return Math.round(Number(inv.total_amount) || 0)
+  const rate = Number(payRate) || 0
+  if (rate <= 0) throw new Error(`Kurs ${po.currency} saat bayar wajib diisi.`)
+  return toIDR(Number(inv.total_fx) || 0, rate)
+}
+
+/** Selisih kurs = rupiah keluar - total tagihan pada kurs PO. Positif = rugi, negatif = untung. */
+export function calcFxDiff(
+  po: Pick<PurchaseOrder, 'currency'>,
+  inv: InvoiceTotals,
+  paidIDR: number,
+): number {
+  return isForeign(po) ? Math.round(paidIDR - Number(inv.total_amount)) : 0
+}
+
+/** Selisih total terhadap harga acuan (total penawaran - (qty * harga acuan)). Negatif berarti lebih murah/hemat. */
+export function calcRefDiff(qty: number, row: PriceFields, refPrice: number): number {
+  return calcOrderTotal(qty, row).totalIDR - calcLineAmount(qty, refPrice)
 }
 
 /** Aturan 6.4: Angka hemat vs acuan memasukkan ongkir sekali per PO. */
-export function calcSavingsVsRef(
-  qty: number,
-  unitPrice: number,
-  shipping: number,
-  refPrice: number,
-): number {
-  return calcLineAmount(qty, refPrice) - calcQuoteTotal(qty, unitPrice, shipping)
+export function calcSavingsVsRef(qty: number, row: PriceFields, refPrice: number): number {
+  return calcLineAmount(qty, refPrice) - calcOrderTotal(qty, row).totalIDR
 }
 
 function roundQty2(n: number): number {
@@ -239,6 +290,7 @@ export function canClosePoShort(
 export interface VendorInvoiceMatchSummary {
   matchStatus: StageStatus
   matchOk: boolean
+  /** diff dan expectedTotal dalam mata uang PO; payableAmount rupiah pada kurs PO. */
   diff: number
   expectedTotal: number
   payableAmount: number
@@ -247,14 +299,17 @@ export interface VendorInvoiceMatchSummary {
 /**
  * Aturan 6.7:
  * Cocok = jumlah ditagih sama dengan diterima dan total = diterima * harga PO + ongkir PO.
+ * Dibandingkan dalam mata uang PO, jadi perubahan kurs bukan selisih.
  * Bila tidak cocok: "Bermasalah", pilih minta revisi (`revision_requested`) atau setujui selisih (`approved_variance`).
  */
 export function evaluateVendorInvoiceMatch(
-  po: Pick<PurchaseOrder, 'unit_price' | 'shipping'>,
+  po: PriceFields,
   grnQty: number,
-  inv: Pick<VendorInvoice, 'qty_billed' | 'total_amount' | 'resolution'> | null,
+  inv:
+    | Pick<VendorInvoice, 'qty_billed' | 'total_amount' | 'total_fx' | 'resolution'>
+    | null,
 ): VendorInvoiceMatchSummary {
-  const expectedTotal = calcQuoteTotal(grnQty, po.unit_price, po.shipping)
+  const { currency, total: expectedTotal } = calcOrderTotal(grnQty, po)
   if (!inv) {
     return {
       matchStatus: 'Perlu tindakan',
@@ -264,8 +319,9 @@ export function evaluateVendorInvoiceMatch(
       payableAmount: 0,
     }
   }
-  const billedTotal = Math.round(Number(inv.total_amount) || 0)
-  const diff = billedTotal - expectedTotal
+  const billedIDR = Math.round(Number(inv.total_amount) || 0)
+  const billedTotal = isForeign(po) ? Number(inv.total_fx) || 0 : billedIDR
+  const diff = roundMoney(billedTotal - expectedTotal, currency)
   const qtyMatches =
     Math.round((Number(inv.qty_billed) || 0) * 100) === Math.round(grnQty * 100)
   const matchOk =
@@ -276,7 +332,7 @@ export function evaluateVendorInvoiceMatch(
     matchOk,
     diff,
     expectedTotal,
-    payableAmount: matchOk ? billedTotal : 0,
+    payableAmount: matchOk ? billedIDR : 0,
   }
 }
 
@@ -396,23 +452,23 @@ export function getProcurementCase(
 }
 
 export function hasChosenQuoteChanged(
-  qty: number,
-  prevChosen: Pick<Quote, 'vendor_id' | 'unit_price' | 'shipping'> | null | undefined,
-  nextChosen: Pick<QuoteInput, 'vendor_id' | 'unit_price' | 'shipping'> | null | undefined,
+  prevChosen: ({ vendor_id: string } & PriceFields) | null | undefined,
+  nextChosen: ({ vendor_id: string } & PriceFields) | null | undefined,
 ): boolean {
   if (!prevChosen && !nextChosen) return false
   if (!prevChosen || !nextChosen) return true
-  const prevPrice = Math.round(Number(prevChosen.unit_price))
-  const nextPrice = Math.round(Number(nextChosen.unit_price))
-  const prevShip = Math.max(0, Math.round(Number(prevChosen.shipping) || 0))
-  const nextShip = Math.max(0, Math.round(Number(nextChosen.shipping) || 0))
-  return (
-    prevChosen.vendor_id !== nextChosen.vendor_id ||
-    prevPrice !== nextPrice ||
-    prevShip !== nextShip ||
-    calcQuoteTotal(qty, prevPrice, prevShip) !==
-      calcQuoteTotal(qty, nextPrice, nextShip)
-  )
+  // Kurs ikut dibandingkan: kurs lain berarti total rupiah yang disetujui juga lain.
+  const keyOf = (q: { vendor_id: string } & PriceFields) => {
+    const o = originalPrice(q)
+    return [
+      q.vendor_id,
+      o.currency,
+      roundMoney(o.unitPrice, o.currency),
+      Math.max(0, roundMoney(o.shipping, o.currency)),
+      isForeign(q) ? Number(q.fx_rate) : 1,
+    ].join('|')
+  }
+  return keyOf(prevChosen) !== keyOf(nextChosen)
 }
 
 /**
@@ -429,8 +485,18 @@ export function buildQuoteComparisonRows(
   const activeSaved = existingQuotes.filter((q) => q.pr_id === pr.id && q.is_active)
 
   const rows: QuoteDraftRow[] = activeVendors.map((v) => {
-    const vp = vendorPrices.find((p) => p.vendor_id === v.id && p.item_id === pr.item_id)
-    const saved = activeSaved.find((q) => q.vendor_id === v.id)
+    // Harga lama dalam mata uang lain tidak dipakai setelah mata uang vendor diganti.
+    const currency = currencyOf(v)
+    const vp = vendorPrices.find(
+      (p) =>
+        p.vendor_id === v.id &&
+        p.item_id === pr.item_id &&
+        currencyOf(p) === currency,
+    )
+    const saved = activeSaved.find(
+      (q) => q.vendor_id === v.id && currencyOf(q) === currency,
+    )
+    const source = saved ?? vp
     const unitPrice = saved
       ? Number(saved.unit_price)
       : vp
@@ -454,9 +520,13 @@ export function buildQuoteComparisonRows(
       shipping,
       lead_days: leadDays,
       source_date: saved?.source_date ?? vp?.effective_date ?? null,
-      orig_price: vp ? Number(vp.unit_price) : null,
+      orig_price: vp ? originalPrice(vp).unitPrice : null,
       is_modified: Boolean(saved?.is_modified),
       is_chosen: Boolean(saved?.is_chosen),
+      currency,
+      fx_rate: source?.fx_rate ?? null,
+      unit_price_fx: source?.unit_price_fx ?? null,
+      shipping_fx: source?.shipping_fx ?? null,
     }
   })
 
@@ -465,8 +535,7 @@ export function buildQuoteComparisonRows(
       .filter((r) => r.unit_price != null && r.unit_price > 0)
       .sort(
         (a, b) =>
-          calcQuoteTotal(pr.qty, a.unit_price!, a.shipping) -
-          calcQuoteTotal(pr.qty, b.unit_price!, b.shipping),
+          draftTotalIDR(pr.qty, a) - draftTotalIDR(pr.qty, b),
       )
     if (priced[0]) priced[0].is_chosen = true
   }
@@ -474,20 +543,30 @@ export function buildQuoteComparisonRows(
   return rows
 }
 
+type DraftPrice = Pick<
+  QuoteDraftRow,
+  'unit_price' | 'shipping' | 'currency' | 'fx_rate' | 'unit_price_fx' | 'shipping_fx'
+>
+
+function draftTotalIDR(qty: number, row: DraftPrice): number {
+  return calcOrderTotal(qty, { ...row, unit_price: Number(row.unit_price) }).totalIDR
+}
+
 export interface QuoteRowMetrics {
   hasPrice: boolean
   total: number | null
+  original: OriginalAmount | null
   diffRef: number | null
   isCheapest: boolean
 }
 
 export function getMinQuoteTotal(
   qty: number,
-  rows: Array<Pick<QuoteDraftRow, 'unit_price' | 'shipping'>>,
+  rows: DraftPrice[],
 ): number | null {
   const totals = rows
     .filter((r) => r.unit_price != null && Number(r.unit_price) > 0)
-    .map((r) => calcQuoteTotal(qty, Number(r.unit_price), Number(r.shipping) || 0))
+    .map((r) => draftTotalIDR(qty, r))
   return totals.length > 0 ? Math.min(...totals) : null
 }
 
@@ -495,18 +574,22 @@ export function evaluateQuoteRow(
   qty: number,
   refPrice: number,
   minTotal: number | null,
-  row: Pick<QuoteDraftRow, 'unit_price' | 'shipping'>,
+  row: DraftPrice,
 ): QuoteRowMetrics {
   const hasPrice = row.unit_price != null && Number(row.unit_price) > 0
   if (!hasPrice) {
-    return { hasPrice: false, total: null, diffRef: null, isCheapest: false }
+    return { hasPrice: false, total: null, original: null, diffRef: null, isCheapest: false }
   }
-  const price = Number(row.unit_price)
-  const ship = Number(row.shipping) || 0
-  const total = calcQuoteTotal(qty, price, ship)
-  const diffRef = calcRefDiff(qty, price, ship, refPrice)
+  const total = draftTotalIDR(qty, row)
+  const price = { ...row, unit_price: Number(row.unit_price) }
+  const diffRef = calcRefDiff(qty, price, refPrice)
   const isCheapest = minTotal !== null && total === minTotal
-  return { hasPrice: true, total, diffRef, isCheapest }
+  return { hasPrice: true, total, original: getOriginalTotal(qty, price), diffRef, isCheapest }
+}
+
+function buildDraftPrice(r: DraftPrice): Required<PriceFields> {
+  const o = originalPrice({ ...r, unit_price: Number(r.unit_price) })
+  return buildPriceFields(o.currency, o.unitPrice, o.shipping, r.fx_rate)
 }
 
 export interface QuoteValidationResult {
@@ -541,6 +624,20 @@ export function validateQuoteSelection(
     }
   }
 
+  const noRate = rows.find(
+    (r) => isForeign(r) && Number(r.unit_price_fx) > 0 && !(Number(r.fx_rate) > 0),
+  )
+  if (noRate) {
+    return {
+      valid: false,
+      error: `${noRate.vendor_name}: kurs ${noRate.currency} ke rupiah wajib diisi.`,
+      minTotal: null,
+      chosenTotal: null,
+      needsReason: false,
+      payload: [],
+    }
+  }
+
   const priced = rows.filter((r) => r.unit_price != null && Number(r.unit_price) > 0)
   if (priced.length === 0) {
     return {
@@ -566,7 +663,7 @@ export function validateQuoteSelection(
   }
 
   const minTotal = getMinQuoteTotal(qty, priced)!
-  const chosenTotal = calcQuoteTotal(qty, chosen.unit_price, chosen.shipping)
+  const chosenTotal = draftTotalIDR(qty, chosen)
   const needsReason = chosenTotal > minTotal
   if (needsReason && !reasonNonCheapest.trim()) {
     return {
@@ -581,8 +678,7 @@ export function validateQuoteSelection(
 
   const payload: QuoteInput[] = priced.map((r) => ({
     vendor_id: r.vendor_id,
-    unit_price: Math.round(Number(r.unit_price)),
-    shipping: Math.max(0, Math.round(Number(r.shipping) || 0)),
+    ...buildDraftPrice(r),
     lead_days: Math.max(1, Math.round(Number(r.lead_days) || 2)),
     payment_term: r.payment_term,
     source_date: r.source_date,
@@ -611,6 +707,27 @@ export type StageActionKind =
   | 'create-vinv'
   | 'pay'
 
+/** Nilai mata uang asli untuk ditampilkan di bawah rupiah; null untuk rupiah. */
+export interface OriginalAmount {
+  currency: Currency
+  value: number
+}
+
+function toOriginal(currency: Currency, value: number): OriginalAmount | null {
+  return currency === 'IDR' ? null : { currency, value }
+}
+
+export function getOriginalTotal(qty: number, row: PriceFields): OriginalAmount | null {
+  const { currency, total } = calcOrderTotal(qty, row)
+  return toOriginal(currency, total)
+}
+
+/** "Taizhou, Tiongkok"; negara hanya ditulis untuk vendor luar negeri. */
+export function formatVendorPlace(v: Pick<Vendor, 'city' | 'country'> | undefined): string {
+  const country = v?.country && v.country !== DEFAULT_COUNTRY ? v.country : null
+  return [v?.city, country].filter(Boolean).join(', ')
+}
+
 export interface Stage1Row {
   key: string
   prId: string
@@ -633,6 +750,7 @@ export interface Stage2Row {
   vendorCount: number
   chosenVendor: string
   total: number
+  original: OriginalAmount | null
   status: StageStatus
   actionLabel: string
   actionKind: StageActionKind
@@ -648,6 +766,7 @@ export interface Stage3Row {
   itemName: string
   qtyLabel: string
   total: number
+  original: OriginalAmount | null
   status: StageStatus
   actionLabel: string
   actionKind: StageActionKind
@@ -677,6 +796,8 @@ export interface Stage5Row {
   number: string
   poNumber: string
   receivedLabel: string
+  /** billedAmount dan diff dalam mata uang PO. */
+  currency: Currency
   billedAmount: number | null
   diff: number
   status: StageStatus
@@ -692,6 +813,7 @@ export interface Stage6Row {
   number: string
   vendorName: string
   amount: number
+  original: OriginalAmount | null
   date: string
   status: StageStatus
   actionLabel: string
@@ -768,9 +890,7 @@ export function buildStageRows(
       const info = getProcurementCase(pr, quotes, pos, grns, vendorInvoices, vendorPayments)
       if (info.quotes.length === 0) return null
       const chosen = info.chosenQuote
-      const total = chosen
-        ? calcQuoteTotal(pr.qty, chosen.unit_price, chosen.shipping)
-        : 0
+      const sum = chosen ? calcOrderTotal(pr.qty, chosen) : null
       const status: StageStatus =
         pr.approval_status === 'rejected'
           ? 'Bermasalah'
@@ -792,7 +912,8 @@ export function buildStageRows(
         itemName: pr.item_name,
         vendorCount: info.quotes.length,
         chosenVendor: chosen ? chosen.vendor_name : '—',
-        total,
+        total: sum?.totalIDR ?? 0,
+        original: sum && toOriginal(sum.currency, sum.total),
         status,
         actionLabel,
         actionKind,
@@ -809,9 +930,7 @@ export function buildStageRows(
 
   const t3Pending: Stage3Row[] = readyForPo.map((pr) => {
     const info = getProcurementCase(pr, quotes, pos, grns, vendorInvoices, vendorPayments)
-    const total = info.chosenQuote
-      ? calcQuoteTotal(pr.qty, info.chosenQuote.unit_price, info.chosenQuote.shipping)
-      : 0
+    const sum = info.chosenQuote ? calcOrderTotal(pr.qty, info.chosenQuote) : null
     return {
       key: `pending-${pr.id}`,
       prId: pr.id,
@@ -820,7 +939,8 @@ export function buildStageRows(
       vendorName: info.chosenQuote?.vendor_name ?? '—',
       itemName: pr.item_name,
       qtyLabel: `${pr.qty} ${pr.unit}`,
-      total,
+      total: sum?.totalIDR ?? 0,
+      original: sum && toOriginal(sum.currency, sum.total),
       status: 'Perlu tindakan',
       actionLabel: 'Terbitkan PO',
       actionKind: 'create-po',
@@ -846,6 +966,7 @@ export function buildStageRows(
         ? `${po.qty_ordered} ${po.unit}`
         : `${rcv}/${po.qty_ordered} ${po.unit}`,
       total: Number(po.total_amount),
+      original: toOriginal(currencyOf(po), Number(po.total_fx) || 0),
       status,
       actionLabel: po.voided_at ? 'Lihat' : 'Cetak PO',
       actionKind: po.voided_at ? 'case' : 'print-po',
@@ -916,6 +1037,7 @@ export function buildStageRows(
           number: 'Belum dicatat',
           poNumber: po.number,
           receivedLabel: `${rcv} ${po.unit}`,
+          currency: currencyOf(po),
           billedAmount: null,
           diff: 0,
           status: 'Perlu tindakan',
@@ -931,7 +1053,8 @@ export function buildStageRows(
         number: inv.invoice_number,
         poNumber: po.number,
         receivedLabel: `${rcv} ${po.unit}`,
-        billedAmount: Number(inv.total_amount),
+        currency: currencyOf(po),
+        billedAmount: isForeign(po) ? Number(inv.total_fx) || 0 : Number(inv.total_amount),
         diff: match.diff,
         status: match.matchStatus,
         actionLabel: match.matchOk ? 'Detail' : 'Tinjau selisih',
@@ -962,6 +1085,7 @@ export function buildStageRows(
       number: 'Siap dibayar',
       vendorName: po.vendor_name,
       amount: match.payableAmount,
+      original: toOriginal(currencyOf(po), Number(inv.total_fx) || 0),
       date: inv.date,
       status: 'Perlu tindakan',
       actionLabel: 'Bayar',
@@ -970,6 +1094,7 @@ export function buildStageRows(
 
   const paidRows: Stage6Row[] = vendorPayments.map((p) => {
     const po = pos.find((x) => x.id === p.po_id)
+    const inv = vendorInvoices.find((v) => v.id === p.vendor_invoice_id)
     return {
       key: p.id,
       prId: po?.pr_id ?? '',
@@ -977,6 +1102,7 @@ export function buildStageRows(
       number: p.number,
       vendorName: po?.vendor_name ?? '—',
       amount: Number(p.amount),
+      original: toOriginal(currencyOf(po), Number(inv?.total_fx) || 0),
       date: p.date,
       status: p.voided_at ? 'Bermasalah' : 'Selesai',
       actionLabel: 'Detail',
@@ -1156,6 +1282,8 @@ export interface ProcurementMetrics {
   onTimeGrns: number
   onTimePct: number | null
   totalSavings: number
+  /** Positif = rugi kurs, negatif = untung kurs (seluruh pembayaran aktif). */
+  totalFxDiff: number
   openCommitment: number
   totalBudget: number
   vendorSpend: VendorSpendRow[]
@@ -1189,7 +1317,8 @@ export function calcVendorOnTime(
 /**
  * Menghitung metrik Ringkasan Pengadaan:
  * - Sudah dibayar (total pembayaran aktif)
- * - Hemat vs acuan (selalu memasukkan ongkir sekali per PO; untuk PO dibayar memakai nilai aktual dibayar)
+ * - Hemat vs acuan (selalu memasukkan ongkir sekali per PO; untuk PO dibayar memakai total tagihan pada kurs PO)
+ * - Selisih kurs pembayaran, terpisah dari angka hemat
  * - Ketepatan kirim (GRN aktif <= ETA PO)
  * - Belanja & komitmen per vendor
  * - Pemakaian anggaran & komitmen terbuka per kategori barang
@@ -1240,25 +1369,22 @@ export function calcProcurementMetrics(input: {
     totalGrns > 0 ? Math.round((onTimeGrns / totalGrns) * 100) : null
 
   let totalSavings = 0
+  let totalFxDiff = 0
   for (const po of activePos) {
-    const item = itemById.get(po.item_id)
-    if (!item) continue
     const pay = activePays.find((p) => p.po_id === po.id)
     const inv = activeInvs.find((v) => v.po_id === po.id)
+    if (pay && inv) totalFxDiff += calcFxDiff(po, inv, Number(pay.amount))
+    const item = itemById.get(po.item_id)
+    if (!item) continue
     if (pay && inv) {
       totalSavings +=
         calcLineAmount(inv.qty_billed, item.ref_price) -
-        Math.round(Number(pay.amount) || 0)
+        Math.round(Number(inv.total_amount) || 0)
     } else {
       const effQty = po.closed_short
         ? getPoReceivedQty(po.id, grns)
         : Number(po.qty_ordered)
-      totalSavings += calcSavingsVsRef(
-        effQty,
-        po.unit_price,
-        po.shipping,
-        item.ref_price,
-      )
+      totalSavings += calcSavingsVsRef(effQty, po, item.ref_price)
     }
   }
 
@@ -1266,7 +1392,7 @@ export function calcProcurementMetrics(input: {
     const effQty = po.closed_short
       ? getPoReceivedQty(po.id, grns)
       : Number(po.qty_ordered)
-    return effQty > 0 ? calcQuoteTotal(effQty, po.unit_price, po.shipping) : 0
+    return effQty > 0 ? calcOrderTotal(effQty, po).totalIDR : 0
   }
 
   const openCommitment = activePos.reduce((s, po) => {
@@ -1358,6 +1484,7 @@ export function calcProcurementMetrics(input: {
     onTimeGrns,
     onTimePct,
     totalSavings,
+    totalFxDiff,
     openCommitment,
     totalBudget,
     vendorSpend,

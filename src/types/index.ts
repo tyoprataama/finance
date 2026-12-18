@@ -161,6 +161,16 @@ export interface ReceiptInput {
 export type PrApprovalStatus = 'pending' | 'approved' | 'rejected'
 export type ProcurementStage = 1 | 2 | 3 | 4 | 5 | 6
 
+export type Currency = 'IDR' | 'USD' | 'CNY' | 'SGD' | 'EUR' | 'JPY' | 'MYR'
+
+/** Nilai mata uang asli (Migrasi 10). Untuk rupiah, kurs dan kolom *_fx kosong. */
+export interface FxFields {
+  currency?: Currency
+  fx_rate?: number | null
+  unit_price_fx?: number | null
+  shipping_fx?: number | null
+}
+
 export interface Vendor {
   id: string
   workspace_id: string
@@ -168,6 +178,8 @@ export interface Vendor {
   name: string
   specialty: string | null
   city: string | null
+  country?: string
+  currency?: Currency
   phone: string | null
   payment_term: string
   archived_at: string | null
@@ -179,18 +191,20 @@ export interface VendorInput {
   name: string
   specialty?: string | null
   city?: string | null
+  country?: string
+  currency?: Currency
   phone?: string | null
   payment_term: string
 }
 
-export interface VendorPriceHistoryEntry {
+export interface VendorPriceHistoryEntry extends FxFields {
   unit_price: number
   shipping: number
   lead_days?: number
   effective_date: string
 }
 
-export interface VendorPrice {
+export interface VendorPrice extends FxFields {
   id: string
   workspace_id: string
   vendor_id: string
@@ -207,8 +221,10 @@ export interface VendorPrice {
 export interface VendorPriceInput {
   vendor_id: string
   item_id: string
+  /** Harga dan ongkir dalam mata uang vendor. */
   unit_price: number
   shipping: number
+  fx_rate?: number | null
   lead_days: number
   effective_date: string
 }
@@ -327,7 +343,7 @@ export interface PurchaseRequestInput {
   note?: string | null
 }
 
-export interface Quote {
+export interface Quote extends FxFields {
   id: string
   workspace_id: string
   pr_id: string
@@ -345,7 +361,7 @@ export interface Quote {
   updated_at: string
 }
 
-export interface QuoteDraftRow {
+export interface QuoteDraftRow extends FxFields {
   vendor_id: string
   vendor_name: string
   payment_term: string
@@ -358,7 +374,7 @@ export interface QuoteDraftRow {
   is_chosen: boolean
 }
 
-export interface QuoteInput {
+export interface QuoteInput extends FxFields {
   vendor_id: string
   unit_price: number
   shipping: number
@@ -369,7 +385,7 @@ export interface QuoteInput {
   is_chosen: boolean
 }
 
-export interface PurchaseOrder {
+export interface PurchaseOrder extends FxFields {
   id: string
   workspace_id: string
   user_id: string
@@ -385,6 +401,7 @@ export interface PurchaseOrder {
   unit_price: number
   shipping: number
   total_amount: number
+  total_fx?: number | null
   payment_term: string
   date: string
   eta_date: string
@@ -446,6 +463,10 @@ export interface VendorInvoice {
   unit_price: number
   shipping: number
   total_amount: number
+  /** Mata uang dan kurs mengikuti PO. */
+  unit_price_fx?: number | null
+  shipping_fx?: number | null
+  total_fx?: number | null
   resolution: VendorInvoiceResolution
   resolution_reason: string | null
   resolved_at: string | null
@@ -459,6 +480,7 @@ export interface VendorInvoiceInput {
   invoice_number: string
   date: string
   qty_billed: number
+  /** Harga dan ongkir dalam mata uang PO. */
   unit_price: number
   shipping: number
 }
@@ -473,6 +495,8 @@ export interface VendorPayment {
   transaction_id: string | null
   date: string
   amount: number
+  /** Kurs saat bayar; kosong untuk rupiah. */
+  fx_rate?: number | null
   payment_method: PaymentMethod
   note: string | null
   voided_at: string | null
@@ -483,6 +507,7 @@ export interface VendorPayment {
 
 export interface VendorPaymentInput {
   date: string
+  fx_rate?: number | null
   payment_method: PaymentMethod
   note?: string | null
 }

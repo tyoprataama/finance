@@ -2,6 +2,7 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/context/AuthContext'
 import type {
+  FxFields,
   GoodsReceipt,
   GoodsReceiptInput,
   PrApprovalStatus,
@@ -60,6 +61,23 @@ import {
   subscribeDemo,
 } from '@/lib/demo'
 
+import { DEFAULT_COUNTRY, currencyOf, isForeign } from '@/utils/currency'
+
+const FX_MIGRATION_HINT =
+  'Fitur negara dan mata uang vendor belum tersedia. Jalankan Migrasi 10 di SQL Editor Supabase terlebih dahulu.'
+
+const numOrNull = (v: number | null | undefined) => (v == null ? null : Number(v))
+
+/** Kolom Migrasi 10; baris tanpa kolom ini dianggap rupiah. */
+function fxFields(row: FxFields): Required<FxFields> {
+  return {
+    currency: currencyOf(row),
+    fx_rate: numOrNull(row.fx_rate),
+    unit_price_fx: numOrNull(row.unit_price_fx),
+    shipping_fx: numOrNull(row.shipping_fx),
+  }
+}
+
 function isMissingSchemaError(
   err: { code?: string; message?: string } | null,
 ): boolean {
@@ -113,6 +131,7 @@ export function useProcurement(
   const [execSchemaMissing, setExecSchemaMissing] = useState(false)
   const [budgetSchemaMissing, setBudgetSchemaMissing] = useState(false)
   const [stockSchemaMissing, setStockSchemaMissing] = useState(false)
+  const [fxSchemaMissing, setFxSchemaMissing] = useState(false)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
   const loadedWsRef = useRef<string | null>(null)
@@ -134,6 +153,7 @@ export function useProcurement(
       setExecSchemaMissing(false)
       setBudgetSchemaMissing(false)
       setStockSchemaMissing(false)
+      setFxSchemaMissing(false)
       setError(null)
       setLoading(false)
       return
@@ -155,6 +175,7 @@ export function useProcurement(
       setExecSchemaMissing(false)
       setBudgetSchemaMissing(false)
       setStockSchemaMissing(false)
+      setFxSchemaMissing(false)
       setError(null)
       loadedWsRef.current = workspaceId
       setLoading(false)
@@ -181,6 +202,7 @@ export function useProcurement(
       vpayRes,
       budRes,
       movRes,
+      fxRes,
     ] = await Promise.all([
       supabase
         .from('finance_vendors')
@@ -248,7 +270,9 @@ export function useProcurement(
         .eq('workspace_id', workspaceId)
         .order('date', { ascending: false })
         .order('created_at', { ascending: false }),
+      supabase.from('finance_vendors').select('currency').limit(1),
     ])
+    setFxSchemaMissing(isMissingSchemaError(fxRes.error))
 
     const firstCoreErr =
       vRes.error ||
@@ -293,12 +317,16 @@ export function useProcurement(
           unit_price: Number(vi.unit_price),
           shipping: Number(vi.shipping),
           total_amount: Number(vi.total_amount),
+          unit_price_fx: numOrNull(vi.unit_price_fx),
+          shipping_fx: numOrNull(vi.shipping_fx),
+          total_fx: numOrNull(vi.total_fx),
         })),
       )
       setVendorPayments(
         ((vpayRes.data ?? []) as VendorPayment[]).map((vp) => ({
           ...vp,
           amount: Number(vp.amount),
+          fx_rate: numOrNull(vp.fx_rate),
         })),
       )
     }
@@ -359,12 +387,14 @@ export function useProcurement(
         unit_price: Number(vp.unit_price),
         shipping: Number(vp.shipping),
         lead_days: Number(vp.lead_days),
+        ...fxFields(vp),
         history: Array.isArray(vp.history)
           ? vp.history.map((h) => ({
               unit_price: Number(h.unit_price),
               shipping: Number(h.shipping),
               lead_days: h.lead_days != null ? Number(h.lead_days) : undefined,
               effective_date: h.effective_date,
+              ...fxFields(h),
             }))
           : [],
       })),
@@ -390,6 +420,7 @@ export function useProcurement(
         unit_price: Number(q.unit_price),
         shipping: Number(q.shipping),
         lead_days: Number(q.lead_days),
+        ...fxFields(q),
       })),
     )
     setPos(
@@ -399,6 +430,8 @@ export function useProcurement(
         unit_price: Number(po.unit_price),
         shipping: Number(po.shipping),
         total_amount: Number(po.total_amount),
+        ...fxFields(po),
+        total_fx: numOrNull(po.total_fx),
         closed_short: Boolean(po.closed_short),
         close_reason: po.close_reason ?? null,
         closed_at: po.closed_at ?? null,
@@ -430,6 +463,17 @@ export function useProcurement(
     }
   }, [load, demo, workspaceId, enabled])
 
+  /** Kolom negara & mata uang, atau pesan bila Migrasi 10 belum dijalankan. */
+  function vendorFxColumns(input: VendorInput): {
+    columns: { country?: string; currency?: string }
+    error: string | null
+  } {
+    const country = input.country?.trim() || DEFAULT_COUNTRY
+    if (!fxSchemaMissing) return { columns: { country, currency: currencyOf(input) }, error: null }
+    const needsFx = isForeign(input) || country !== DEFAULT_COUNTRY
+    return { columns: {}, error: needsFx ? FX_MIGRATION_HINT : null }
+  }
+
   async function createVendor(input: VendorInput): Promise<string | null> {
     if (!workspaceId || !enabled) return 'Hanya tersedia di saku Bisnis.'
     if (demo) {
@@ -441,7 +485,10 @@ export function useProcurement(
       }
     }
     if (!user) return 'Sesi tidak aktif.'
+    const fx = vendorFxColumns(input)
+    if (fx.error) return fx.error
     const { error: err } = await supabase.from('finance_vendors').insert({
+      ...fx.columns,
       workspace_id: workspaceId,
       user_id: user.id,
       name: input.name.trim(),
@@ -465,9 +512,12 @@ export function useProcurement(
         return e instanceof Error ? e.message : 'Gagal memperbarui vendor'
       }
     }
+    const fx = vendorFxColumns(input)
+    if (fx.error) return fx.error
     const { error: err } = await supabase
       .from('finance_vendors')
       .update({
+        ...fx.columns,
         name: input.name.trim(),
         specialty: input.specialty?.trim() || null,
         city: input.city?.trim() || null,
@@ -534,6 +584,8 @@ export function useProcurement(
       p_shipping: input.shipping,
       p_lead_days: input.lead_days,
       p_effective_date: input.effective_date,
+      // Tanpa kurs, panggilan sama dengan sebelum Migrasi 10
+      ...(input.fx_rate != null && { p_fx_rate: input.fx_rate }),
     })
     if (err) return mapProcurementError(err)
     await load()
@@ -974,6 +1026,7 @@ export function useProcurement(
         p_date: input.date,
         p_payment_method: input.payment_method,
         p_note: input.note?.trim() || null,
+        ...(input.fx_rate != null && { p_fx_rate: input.fx_rate }),
       },
     )
     if (err) return { id: null, error: mapProcurementError(err, '05') }
@@ -1115,6 +1168,7 @@ export function useProcurement(
     execSchemaMissing,
     budgetSchemaMissing,
     stockSchemaMissing,
+    fxSchemaMissing,
     loading,
     error,
     reload: load,

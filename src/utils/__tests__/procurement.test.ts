@@ -89,8 +89,8 @@ describe('aturan pengadaan murni 6.2-6.4 & pembulatan rupiah', () => {
 
     // Total acuan: 10 x 295.000 = 2.950.000
     // Penawaran: 10 x 285.000 + ongkir 25.000 = 2.875.000 -> selisih acuan = -75.000, hemat = +75.000
-    expect(calcRefDiff(10, 285000, 25000, 295000)).toBe(-75000)
-    expect(calcSavingsVsRef(10, 285000, 25000, 295000)).toBe(75000)
+    expect(calcRefDiff(10, { unit_price: 285000, shipping: 25000 }, 295000)).toBe(-75000)
+    expect(calcSavingsVsRef(10, { unit_price: 285000, shipping: 25000 }, 295000)).toBe(75000)
   })
 
   it('mengambil harga murni dari daftar harga vendor & membiarkan vendor tanpa harga kosong (Aturan 6.3)', () => {
@@ -875,13 +875,14 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
       budgetYear,
     })
 
-    expect(m.totalPaid).toBe(2565000)
-    expect(m.totalGrns).toBe(5)
-    expect(m.onTimeGrns).toBe(5)
+    // 2.565.000 (PO-07) + USD 310 x kurs bayar 16.310 = 5.056.100 (PO-08)
+    expect(m.totalPaid).toBe(7621100)
+    expect(m.totalGrns).toBe(6)
+    expect(m.onTimeGrns).toBe(6)
     expect(m.onTimePct).toBe(100)
     // Open commitment = 800.000 (PO-02) + 3.350.000 (PO-03) + 720.000 (PO-04) + 880.000 (PO-05) + 2.080.000 (PO-06)
     expect(m.openCommitment).toBe(7830000)
-    expect(m.totalBudget).toBe(11500000)
+    expect(m.totalBudget).toBe(17500000)
 
     const v1OnTime = calcVendorOnTime('V-01', proc.pos, proc.grns)
     expect(v1OnTime).toEqual({ totalGrns: 2, onTimeGrns: 2, pct: 100 })
@@ -953,7 +954,7 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
       eta_date: today,
     })
 
-    // Ubah pagu Alat Pertanian menjadi 2.500.000 (< komitmen terbuka 2.880.000 -> overBudget)
+    // Ubah pagu Alat Pertanian menjadi 2.500.000 (< komitmen 2.880.000 + dibayar 5.056.100 -> overBudget)
     expect(() =>
       demoUpsertProcurementBudget(DEMO_BUSINESS_WS_ID, {
         category_name: '   ',
@@ -994,14 +995,14 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
     expect(m.totalSavings).toBe(base.totalSavings - 25000)
     // Open commitment bertambah 525.000 (termasuk ongkir 75.000)
     expect(m.openCommitment).toBe(base.openCommitment + 525000)
-    // On time turun menjadi 5 dari 6 GRN
+    // On time turun karena 1 GRN tambahan terlambat
     expect(m.onTimeGrns).toBe(base.onTimeGrns)
     expect(m.totalGrns).toBe(base.totalGrns + 1)
     expect(m.onTimePct).toBe(Math.round((base.onTimeGrns / (base.totalGrns + 1)) * 100))
 
     const alatBudget = m.budgetRows.find((b) => b.category === 'Alat Pertanian')!
     expect(alatBudget.budget).toBe(2500000)
-    expect(alatBudget.used).toBe(2880000)
+    expect(alatBudget.used).toBe(7936100)
     expect(alatBudget.overBudget).toBe(true)
   })
 

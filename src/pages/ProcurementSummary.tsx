@@ -14,6 +14,7 @@ import {
   todayISO,
 } from '@/utils/format'
 import { calcProcurementMetrics, getLowStockItems } from '@/utils/procurement'
+import { formatFxDiff } from '@/utils/currency'
 import { ProcurementSummarySkeleton } from '@/components/PageSkeletons'
 import { ErrorState } from '@/components/ErrorState'
 import { FadeIn, FadeItem, FadeStagger } from '@/components/FadeUp'
@@ -194,7 +195,7 @@ export default function ProcurementSummaryPage() {
       {/* 4 Kartu KPI Pengadaan */}
       <FadeStagger className="grid grid-cols-1 gap-3 sm:grid-cols-2 xl:grid-cols-4">
         <FadeItem>
-          <Card className="p-4">
+          <Card className="h-full p-4">
             <p className="text-xs font-medium text-muted-foreground">
               Sudah dibayar
             </p>
@@ -204,11 +205,16 @@ export default function ProcurementSummaryPage() {
             <p className="mt-1 text-xs text-muted-foreground">
               Total pembayaran tagihan vendor
             </p>
+            {metrics.totalFxDiff !== 0 && (
+              <p className="mt-0.5 text-xs text-muted-foreground">
+                {formatFxDiff(metrics.totalFxDiff)} sudah termasuk
+              </p>
+            )}
           </Card>
         </FadeItem>
 
         <FadeItem>
-          <Card className="p-4">
+          <Card className="h-full p-4">
             <p className="text-xs font-medium text-muted-foreground">
               Hemat vs acuan
             </p>
@@ -228,7 +234,7 @@ export default function ProcurementSummaryPage() {
         </FadeItem>
 
         <FadeItem>
-          <Card className="p-4">
+          <Card className="h-full p-4">
             <p className="text-xs font-medium text-muted-foreground">
               Ketepatan kirim
             </p>
@@ -244,7 +250,7 @@ export default function ProcurementSummaryPage() {
         </FadeItem>
 
         <FadeItem>
-          <Card className="p-4">
+          <Card className="h-full p-4">
             <p className="text-xs font-medium text-muted-foreground">
               Komitmen PO terbuka
             </p>

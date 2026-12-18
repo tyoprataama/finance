@@ -1,7 +1,15 @@
-import type { PurchaseOrder, PurchaseRequest, Quote, Workspace } from '@/types'
+import type {
+  PurchaseOrder,
+  PurchaseRequest,
+  Quote,
+  VendorInvoice,
+  VendorPayment,
+  Workspace,
+} from '@/types'
 import { formatDateShortID, formatIDR } from '@/utils/format'
-import { terbilang } from '@/utils/receipt'
-import { calcLineAmount, calcQuoteTotal } from '@/utils/procurement'
+import { formatPaymentMethod, terbilang } from '@/utils/receipt'
+import { calcLineAmount, calcOrderTotal } from '@/utils/procurement'
+import { currencyOf, formatMoney, formatRate, isForeign, originalPrice } from '@/utils/currency'
 
 interface PurchaseOrderPaperProps {
   profile: Workspace | null
@@ -22,8 +30,10 @@ export function PurchaseOrderPaper({
   const address = profile?.address || 'Alamat usaha belum diisi'
   const phone = profile?.phone || '—'
   const signer = profile?.signatory_name || profile?.name || 'Pemilik Usaha'
-  const subtotal = calcLineAmount(po.qty_ordered, po.unit_price)
-  const total = calcQuoteTotal(po.qty_ordered, po.unit_price, po.shipping)
+  // PO mata uang asing dikirim ke vendor luar: hanya nilai asli, tanpa kurs dan rupiah
+  const { currency, goods, shipping, total } = calcOrderTotal(po.qty_ordered, po)
+  const money = (value: number) => formatMoney(value, currency)
+  const unitPrice = money(originalPrice(po).unitPrice)
 
   return (
     <div className="print-paper-host w-full">
@@ -94,7 +104,7 @@ export function PurchaseOrderPaper({
                 <td className="px-2 py-2">
                   <div className="font-medium">{po.item_name}</div>
                   <div className="text-[11px] text-neutral-500 sm:hidden print:hidden">
-                    {po.qty_ordered} {po.unit} × {formatIDR(po.unit_price)}
+                    {po.qty_ordered} {po.unit} × {unitPrice}
                   </div>
                 </td>
                 <td className="hidden px-2 py-2 text-right tabular-nums sm:table-cell print:table-cell">
@@ -104,10 +114,10 @@ export function PurchaseOrderPaper({
                   {po.unit}
                 </td>
                 <td className="hidden px-2 py-2 text-right tabular-nums sm:table-cell print:table-cell">
-                  {formatIDR(po.unit_price)}
+                  {unitPrice}
                 </td>
                 <td className="whitespace-nowrap px-2 py-2 text-right font-semibold tabular-nums">
-                  {formatIDR(subtotal)}
+                  {money(goods)}
                 </td>
               </tr>
             </tbody>
@@ -125,22 +135,24 @@ export function PurchaseOrderPaper({
                   'Periksa fisik & kemasan saat bongkar barang.'}
               </div>
             </div>
-            <div className="italic text-neutral-700">{terbilang(total)}</div>
+            {currency === 'IDR' && (
+              <div className="italic text-neutral-700">{terbilang(total)}</div>
+            )}
           </div>
           <div className="w-full shrink-0 space-y-1 sm:w-56 print:w-56">
             <div className="flex justify-between gap-2">
               <span className="text-neutral-600">Subtotal barang</span>
-              <span className="tabular-nums">{formatIDR(subtotal)}</span>
+              <span className="tabular-nums">{money(goods)}</span>
             </div>
-            {po.shipping > 0 && (
+            {shipping > 0 && (
               <div className="flex justify-between gap-2">
                 <span className="text-neutral-600">Ongkir</span>
-                <span className="tabular-nums">{formatIDR(po.shipping)}</span>
+                <span className="tabular-nums">{money(shipping)}</span>
               </div>
             )}
             <div className="flex justify-between gap-2 border-t border-neutral-300 pt-1.5 text-sm font-bold">
               <span>Total PO</span>
-              <span className="tabular-nums">{formatIDR(total)}</span>
+              <span className="tabular-nums">{money(total)}</span>
             </div>
           </div>
         </div>
@@ -178,9 +190,8 @@ export function ApprovalSheetPaper({
 }: ApprovalSheetPaperProps) {
   const bizName = profile?.legal_name || profile?.name || 'Usaha Saya'
   const address = profile?.address || 'Alamat usaha belum diisi'
-  const value = chosenQuote
-    ? calcQuoteTotal(pr.qty, chosenQuote.unit_price, chosenQuote.shipping)
-    : calcLineAmount(pr.qty, pr.ref_price)
+  const sum = chosenQuote ? calcOrderTotal(pr.qty, chosenQuote) : null
+  const value = sum?.totalIDR ?? calcLineAmount(pr.qty, pr.ref_price)
 
   const statusText = pr.voided_at
     ? 'DIBATALKAN'
@@ -259,6 +270,12 @@ export function ApprovalSheetPaper({
                 </td>
                 <td className="whitespace-nowrap px-2 py-2 text-right font-semibold tabular-nums">
                   {formatIDR(value)}
+                  {sum && isForeign(sum) && (
+                    <div className="text-[11px] font-normal text-neutral-600">
+                      {formatMoney(sum.total, sum.currency)} · kurs{' '}
+                      {formatRate(chosenQuote?.fx_rate)}
+                    </div>
+                  )}
                 </td>
               </tr>
             </tbody>
@@ -302,6 +319,141 @@ export function ApprovalSheetPaper({
             <div className="text-neutral-600">Penyetuju,</div>
             <div className="h-12" />
             <div className="font-bold text-neutral-900">{pr.approver}</div>
+          </div>
+        </div>
+      </div>
+    </div>
+  )
+}
+
+interface PaymentPaperProps {
+  profile: Workspace | null
+  po: PurchaseOrder
+  invoice: VendorInvoice
+  payment: VendorPayment
+  vendorCity?: string | null
+}
+
+/**
+ * Kertas cetak Bukti Pembayaran A4. Jumlah dibayar = rupiah yang keluar, sama dengan transaksinya.
+ */
+export function PaymentPaper({
+  profile,
+  po,
+  invoice,
+  payment,
+  vendorCity,
+}: PaymentPaperProps) {
+  const bizName = profile?.legal_name || profile?.name || 'Usaha Saya'
+  const address = profile?.address || 'Alamat usaha belum diisi'
+  const phone = profile?.phone || '—'
+  const signer = profile?.signatory_name || profile?.name || 'Pemilik Usaha'
+  const billed = isForeign(po)
+    ? formatMoney(Number(invoice.total_fx) || 0, currencyOf(po))
+    : formatIDR(invoice.total_amount)
+
+  return (
+    <div className="print-paper-host w-full">
+      <div className="print-paper-card print-paper-a4 w-full rounded-md border border-neutral-300 bg-white p-5 text-[12px] leading-relaxed text-neutral-900 shadow-sm sm:p-6">
+        <div className="flex flex-col justify-between gap-3 border-b border-neutral-200 pb-4 sm:flex-row print:flex-row">
+          <div className="min-w-0">
+            <div className="text-base font-bold text-neutral-900">{bizName}</div>
+            <div className="text-neutral-600">{address}</div>
+            <div className="text-neutral-600">Telp: {phone}</div>
+          </div>
+          <div className="shrink-0 sm:text-right print:text-right">
+            <div className="text-lg font-bold tracking-wide text-neutral-900">
+              BUKTI PEMBAYARAN
+            </div>
+            <div>
+              <b>No:</b> {payment.number}
+            </div>
+            <div>
+              <b>Tanggal bayar:</b> {formatDateShortID(payment.date)}
+            </div>
+          </div>
+        </div>
+
+        <div className="mt-4 grid grid-cols-1 gap-4 sm:grid-cols-2 print:grid-cols-2">
+          <div className="min-w-0">
+            <div className="text-[10px] font-bold tracking-wider text-neutral-500">
+              DIBAYAR KEPADA
+            </div>
+            <div className="font-bold text-neutral-900">{po.vendor_name}</div>
+            {vendorCity && <div className="text-neutral-600">{vendorCity}</div>}
+          </div>
+          <div className="min-w-0">
+            <div className="text-[10px] font-bold tracking-wider text-neutral-500">
+              METODE BAYAR
+            </div>
+            <div className="text-neutral-800">
+              {formatPaymentMethod(payment.payment_method)}
+            </div>
+            {payment.note && (
+              <div className="break-words text-neutral-600">{payment.note}</div>
+            )}
+          </div>
+        </div>
+
+        <div className="mt-4 overflow-x-auto print:overflow-visible">
+          <table className="w-full border-collapse text-left text-[12px]">
+            <thead>
+              <tr className="border-y border-neutral-300 bg-neutral-50 text-[11px] font-semibold uppercase text-neutral-600">
+                <th className="px-2 py-2">Tagihan</th>
+                <th className="px-2 py-2">Untuk</th>
+                <th className="px-2 py-2 text-right">Nilai tagihan</th>
+              </tr>
+            </thead>
+            <tbody>
+              <tr className="border-b border-neutral-200 align-top">
+                <td className="px-2 py-2">
+                  <div className="font-medium">{invoice.invoice_number}</div>
+                  <div className="text-[11px] text-neutral-500">
+                    {formatDateShortID(invoice.date)}
+                  </div>
+                </td>
+                <td className="px-2 py-2">
+                  <div>
+                    {invoice.qty_billed} {po.unit} {po.item_name}
+                  </div>
+                  <div className="text-[11px] text-neutral-500">{po.number}</div>
+                </td>
+                <td className="whitespace-nowrap px-2 py-2 text-right font-semibold tabular-nums">
+                  {billed}
+                </td>
+              </tr>
+            </tbody>
+          </table>
+        </div>
+
+        <div className="print-avoid-break mt-4 flex flex-col justify-between gap-4 sm:flex-row print:flex-row">
+          <div className="min-w-0 flex-1 italic text-neutral-700">
+            {terbilang(payment.amount)}
+          </div>
+          <div className="w-full shrink-0 space-y-1 sm:w-64 print:w-64">
+            {payment.fx_rate && (
+              <div className="flex justify-between gap-2">
+                <span className="text-neutral-600">Kurs bayar per 1 {po.currency}</span>
+                <span className="tabular-nums">{formatRate(payment.fx_rate)}</span>
+              </div>
+            )}
+            <div className="flex justify-between gap-2 text-sm font-bold">
+              <span>Jumlah dibayar</span>
+              <span className="tabular-nums">{formatIDR(payment.amount)}</span>
+            </div>
+          </div>
+        </div>
+
+        <div className="print-avoid-break mt-6 flex flex-wrap justify-between gap-6">
+          <div className="min-w-[160px] text-center">
+            <div className="text-neutral-600">Dibayar oleh,</div>
+            <div className="h-12" />
+            <div className="font-bold text-neutral-900">{signer}</div>
+          </div>
+          <div className="min-w-[160px] text-center">
+            <div className="text-neutral-600">Diterima oleh,</div>
+            <div className="h-12" />
+            <div className="font-bold text-neutral-900">{po.vendor_name}</div>
           </div>
         </div>
       </div>

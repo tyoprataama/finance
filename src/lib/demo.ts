@@ -7,6 +7,7 @@
 import type {
   Category,
   CategoryInput,
+  Currency,
   DocType,
   GoodsReceipt,
   GoodsReceiptInput,
@@ -46,8 +47,19 @@ import type {
 import { shiftDateISO, todayISO } from '@/utils/format'
 import { calculateReceiptTotals, nextDemoReceiptNumber } from '@/utils/receipt'
 import {
+  DEFAULT_COUNTRY,
+  buildPriceFields,
+  currencyOf,
+  formatMoney,
+  formatRate,
+  isForeign,
+  roundRate,
+  type PriceFields,
+} from '@/utils/currency'
+import {
   DEFAULT_PO_NUMBER_FORMAT,
-  calcQuoteTotal,
+  calcOrderTotal,
+  calcPaymentAmount,
   canClosePoShort,
   canRecordVendorInvoice,
   canVoidGrn,
@@ -172,6 +184,17 @@ interface DemoDataset {
   openings: Record<string, Record<string, number>>
   receipts: Receipt[]
   procurement: DemoProcurementState
+}
+
+/** Sama dengan catatan transaksi di finance_pay_vendor_invoice (Migrasi 10). */
+function paymentNote(
+  detail: string,
+  currency: Currency,
+  totalFx: number,
+  rate: number | null,
+): string {
+  const fx = rate ? ` · ${formatMoney(totalFx, currency)} x kurs ${formatRate(rate).slice(2)}` : ''
+  return `Pembayaran ${detail}${fx}`
 }
 
 function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
@@ -580,7 +603,7 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
     },
   ]
 
-  // ---------- Vendor (4 aktif + 1 arsip, Kediri & sekitarnya) ----------
+  // ---------- Vendor (4 lokal aktif + 1 arsip + 1 luar negeri) ----------
   const vendors: Vendor[] = [
     {
       id: 'V-01',
@@ -644,6 +667,21 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
       phone: '0342-000-7731',
       payment_term: 'Net 14',
       archived_at: `${monthDate(ref, 1, 15)}T09:00:00.000Z`,
+      created_at: baseTs,
+      updated_at: baseTs,
+    },
+    {
+      id: 'V-06',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      user_id: 'demo-user',
+      name: 'Taizhou Greenfield Sprayer Co., Ltd.',
+      specialty: 'Alat Semprot',
+      city: 'Taizhou',
+      country: 'Tiongkok',
+      currency: 'USD',
+      phone: '+86 576-0000-8816',
+      payment_term: 'Net 30',
+      archived_at: null,
       created_at: baseTs,
       updated_at: baseTs,
     },
@@ -785,6 +823,9 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
     updated_at: curTs,
   })
 
+  // Vendor luar negeri: USD 26,50/unit + ongkir USD 45 pada kurs penawaran 16.237
+  const fxPrice = buildPriceFields('USD', 26.5, 45, 16237)
+
   // V-03 sengaja belum punya harga untuk BRG-02 agar contoh kolom kosong terlihat
   const vendorPrices: VendorPrice[] = [
     mkVp('VP-1', 'V-01', 'BRG-01', 285000, 0, 2, vpDate2, [
@@ -805,6 +846,16 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
     mkVp('VP-12', 'V-04', 'BRG-03', 70000, 20000, 3, vpDate2),
     mkVp('VP-13', 'V-04', 'BRG-05', 520000, 0, 2, vpDate2),
     mkVp('VP-14', 'V-04', 'BRG-06', 85000, 0, 2, vpDate1),
+    {
+      ...mkVp('VP-15', 'V-06', 'BRG-05', 0, 0, 7, vpDate2, [
+        {
+          ...buildPriceFields('USD', 27.9, 45, 16180),
+          lead_days: 7,
+          effective_date: vpOldDate,
+        },
+      ]),
+      ...fxPrice,
+    },
   ]
 
   // ---------- Pengadaan: seluruh tahap (1..6) & semua status ----------
@@ -816,6 +867,12 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
   const dPo5 = monthDate(ref, 0, 4) // PO tagihan selisih
   const dPo6 = monthDate(ref, 0, 5) // PO siap dibayar
   const dPo7 = monthDate(ref, 0, 6) // PO lunas + tutup sisa + ditolak
+
+  // PO luar negeri: dibayar dengan kurs yang berbeda dari kurs PO
+  const dPo8 = monthDate(ref, 0, 1)
+  const dGrn8 = monthDate(ref, 0, 8)
+  const dVinv8 = monthDate(ref, 0, 8)
+  const dPay8 = monthDate(ref, 0, 10)
 
   const dGrn3 = monthDate(ref, 0, 4)
   const dGrn4 = monthDate(ref, 0, 5)
@@ -1019,6 +1076,18 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
       'Pemupukan utama lahan Ngasem',
       'approved',
     ),
+    // 12. Vendor luar negeri, lunas dengan selisih kurs (Tab 6 Selesai)
+    mkPr(
+      'PR-DEMO-12',
+      `PR-${yyyy}-012`,
+      dPrFromPo(dPo8),
+      'BRG-05',
+      10,
+      'Rina Kartika',
+      'Budi Santoso (Direktur)',
+      'Stok sprayer musim tanam',
+      'approved',
+    ),
   ]
 
   const mkQ = (
@@ -1080,7 +1149,21 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
     // PR-DEMO-11 (Lunas)
     mkQ('Q-11-1', 'PR-DEMO-11', 'V-01', 'PT Agro Mandiri Kediri', 285000, 0, 2, 'Net 14', vpDate2, true),
     mkQ('Q-11-2', 'PR-DEMO-11', 'V-02', 'Toko Pupuk Subur Nganjuk', 295000, 50000, 3, 'Net 7', vpDate1, false),
+    // PR-DEMO-12 (Vendor luar negeri, lunas)
+    {
+      ...mkQ('Q-12-1', 'PR-DEMO-12', 'V-06', 'Taizhou Greenfield Sprayer Co., Ltd.', 0, 0, 7, 'Net 30', dPrFromPo(dPo8), true),
+      ...fxPrice,
+    },
+    mkQ('Q-12-2', 'PR-DEMO-12', 'V-04', 'UD Benih Sejahtera Jombang', 520000, 0, 2, 'Net 7', dPrFromPo(dPo8), false),
   ]
+
+  const fxTotal = calcOrderTotal(10, fxPrice)
+  const fxPayRate = 16310
+  const fxPaid = calcPaymentAmount(
+    fxPrice,
+    { total_amount: fxTotal.totalIDR, total_fx: fxTotal.total },
+    fxPayRate,
+  )
 
   const mkPo = (
     id: string,
@@ -1120,7 +1203,7 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
       qty_ordered,
       unit_price,
       shipping,
-      total_amount: calcQuoteTotal(qty_ordered, unit_price, shipping),
+      total_amount: calcOrderTotal(qty_ordered, { unit_price, shipping }).totalIDR,
       payment_term,
       date,
       eta_date: shiftDateISO(date, 3),
@@ -1251,6 +1334,27 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
         void_reason: 'Digabung dengan jadwal pengiriman pekan berikutnya',
       },
     ),
+    {
+      ...mkPo(
+        'PO-DEMO-08',
+        `PO-${yyyy}-008`,
+        'PR-DEMO-12',
+        'Q-12-1',
+        'V-06',
+        'Taizhou Greenfield Sprayer Co., Ltd.',
+        'BRG-05',
+        10,
+        0,
+        0,
+        'Net 30',
+        dPo8,
+        'Uji nyala pompa & baterai; cek kelengkapan suku cadang',
+      ),
+      ...fxPrice,
+      total_amount: fxTotal.totalIDR,
+      total_fx: fxTotal.total,
+      eta_date: shiftDateISO(dPo8, 7),
+    },
   ]
 
   const grns: GoodsReceipt[] = [
@@ -1329,6 +1433,21 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
       created_at: `${dGrn3}T09:00:00.000Z`,
       updated_at: `${dGrn3}T09:00:00.000Z`,
     },
+    {
+      id: 'GRN-DEMO-06',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      user_id: 'demo-user',
+      number: `GRN-${yyyy}-006`,
+      po_id: 'PO-DEMO-08',
+      date: dGrn8,
+      qty_received: 10,
+      qty_rejected: 0,
+      note: '10 unit lengkap, uji nyala baik',
+      voided_at: null,
+      void_reason: null,
+      created_at: `${dGrn8}T09:00:00.000Z`,
+      updated_at: `${dGrn8}T09:00:00.000Z`,
+    },
   ]
 
   const vendorInvoices: VendorInvoice[] = [
@@ -1389,6 +1508,28 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
       created_at: `${dVinv5}T09:00:00.000Z`,
       updated_at: `${dVinv5}T09:00:00.000Z`,
     },
+    {
+      id: 'VINV-DEMO-08',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      user_id: 'demo-user',
+      po_id: 'PO-DEMO-08',
+      invoice_number: `TGS-${yyyy}-0388`,
+      date: dVinv8,
+      qty_billed: 10,
+      unit_price: fxPrice.unit_price,
+      shipping: fxPrice.shipping,
+      total_amount: fxTotal.totalIDR,
+      unit_price_fx: fxPrice.unit_price_fx,
+      shipping_fx: fxPrice.shipping_fx,
+      total_fx: fxTotal.total,
+      resolution: 'none',
+      resolution_reason: null,
+      resolved_at: null,
+      voided_at: null,
+      void_reason: null,
+      created_at: `${dVinv8}T09:00:00.000Z`,
+      updated_at: `${dVinv8}T09:00:00.000Z`,
+    },
   ]
 
   const vendorPayments: VendorPayment[] = [
@@ -1409,6 +1550,24 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
       created_at: `${dPay7}T10:00:00.000Z`,
       updated_at: `${dPay7}T10:00:00.000Z`,
     },
+    {
+      id: 'PAY-DEMO-08',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      user_id: 'demo-user',
+      number: `PAY-${yyyy}-002`,
+      po_id: 'PO-DEMO-08',
+      vendor_invoice_id: 'VINV-DEMO-08',
+      transaction_id: 'btx-pay-2',
+      date: dPay8,
+      amount: fxPaid,
+      fx_rate: fxPayRate,
+      payment_method: 'transfer',
+      note: 'Pelunasan 10 unit sprayer impor',
+      voided_at: null,
+      void_reason: null,
+      created_at: `${dPay8}T10:00:00.000Z`,
+      updated_at: `${dPay8}T10:00:00.000Z`,
+    },
   ]
 
   // Pagu kategori: Pupuk & Bibit sengaja terlampaui (pemakaian 6.635.000 > pagu 6.000.000)
@@ -1427,7 +1586,7 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
       workspace_id: DEMO_BUSINESS_WS_ID,
       user_id: 'demo-user',
       category_name: 'Alat Pertanian',
-      budget_amount: 4000000,
+      budget_amount: 10000000,
       created_at: curTs,
       updated_at: curTs,
     },
@@ -1590,6 +1749,7 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
   recordLedger('BRG-03', dGrn4, 10, 'grn', `GRN-${yyyy}-002`, `Penerimaan PO-${yyyy}-004`)
   recordLedger('BRG-04', dGrn5, 8, 'grn', `GRN-${yyyy}-003`, `Penerimaan PO-${yyyy}-005`)
   recordLedger('BRG-05', dGrn6, 4, 'grn', `GRN-${yyyy}-004`, `Penerimaan PO-${yyyy}-006`)
+  recordLedger('BRG-05', dGrn8, 10, 'grn', `GRN-${yyyy}-006`, `Penerimaan PO-${yyyy}-008`)
   recordLedger('BRG-01', dGrn7, 9, 'grn', `GRN-${yyyy}-005`, `Penerimaan sebagian PO-${yyyy}-007`)
 
   // 3) Barang keluar & pembatalan (tidak menghapus riwayat)
@@ -1598,6 +1758,7 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
   recordOut('BRG-03', dOpsStock, 8, 'usage', 'Sebar benih blok sawah Kras Kediri')
   recordOut('BRG-03', dOpsStock, 3, 'sale', 'Keluar salah catat barang', 'Salah pilih jenis benih')
   recordOut('BRG-04', dOpsStock, 5, 'usage', 'Penyemprotan hama wereng Area Blitar')
+  recordOut('BRG-05', dOpsStock, 10, 'sale', 'Penjualan sprayer ke Gapoktan Ngasem')
   recordOut('BRG-05', dOpsStock, 2, 'damaged', 'Pompa bocor saat pemakaian lapangan')
   recordOut('BRG-07', monthDate(ref, 1, 18), 4, 'sale', 'Habiskan stok model lama sebelum arsip')
 
@@ -1720,6 +1881,21 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
       voided_at: null,
       void_reason: null,
       created_at: `${dPay7}T10:00:00.000Z`,
+    },
+    {
+      id: 'btx-pay-2',
+      user_id: 'demo-user',
+      workspace_id: DEMO_BUSINESS_WS_ID,
+      category_id: 'b-alat',
+      type: 'expense',
+      amount: fxPaid,
+      note: paymentNote(`PO-${yyyy}-008 (10 unit Sprayer Elektrik 16 L)`, 'USD', fxTotal.total, fxPayRate),
+      date: dPay8,
+      counterparty: 'Taizhou Greenfield Sprayer Co., Ltd.',
+      payment_method: 'transfer',
+      voided_at: null,
+      void_reason: null,
+      created_at: `${dPay8}T10:00:00.000Z`,
     },
     {
       id: 'btx-rec-void',
@@ -2416,6 +2592,8 @@ export function demoCreateVendor(workspaceId: string, input: VendorInput): strin
     name: check.cleanName,
     specialty: input.specialty?.trim() || null,
     city: input.city?.trim() || null,
+    country: input.country?.trim() || DEFAULT_COUNTRY,
+    currency: currencyOf(input),
     phone: check.cleanPhone,
     payment_term: input.payment_term.trim() || 'Net 14',
     archived_at: null,
@@ -2448,6 +2626,8 @@ export function demoUpdateVendor(vendorId: string, input: VendorInput): void {
             name: check.cleanName,
             specialty: input.specialty?.trim() || null,
             city: input.city?.trim() || null,
+            country: input.country?.trim() || DEFAULT_COUNTRY,
+            currency: currencyOf(input),
             phone: check.cleanPhone,
             payment_term: input.payment_term.trim() || 'Net 14',
             updated_at: nowIso,
@@ -2493,13 +2673,17 @@ export function demoUpsertVendorPrice(
   if (!vendor || !item) {
     throw new Error('Vendor atau barang tidak ditemukan di saku ini.')
   }
-  const unitPrice = Math.round(Number(input.unit_price))
-  if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
-    throw new Error('Harga satuan harus lebih dari 0.')
-  }
-  const shipping = Math.round(Number(input.shipping) || 0)
-  if (!Number.isFinite(shipping) || shipping < 0) {
+  if (Number(input.shipping) < 0) {
     throw new Error('Ongkir tidak boleh negatif.')
+  }
+  const price = buildPriceFields(
+    currencyOf(vendor),
+    input.unit_price,
+    input.shipping,
+    input.fx_rate,
+  )
+  if (!Number.isFinite(price.unit_price) || price.unit_price <= 0) {
+    throw new Error('Harga satuan harus lebih dari 0.')
   }
   const leadDays = Math.max(1, Math.round(Number(input.lead_days) || 2))
   const effDate = input.effective_date?.trim()
@@ -2519,6 +2703,10 @@ export function demoUpsertVendorPrice(
         shipping: existing.shipping,
         lead_days: existing.lead_days,
         effective_date: existing.effective_date,
+        currency: currencyOf(existing),
+        fx_rate: existing.fx_rate ?? null,
+        unit_price_fx: existing.unit_price_fx ?? null,
+        shipping_fx: existing.shipping_fx ?? null,
       },
     ]
     procurement = {
@@ -2527,8 +2715,7 @@ export function demoUpsertVendorPrice(
         vp.id === existing.id
           ? {
               ...vp,
-              unit_price: unitPrice,
-              shipping,
+              ...price,
               lead_days: leadDays,
               effective_date: effDate,
               history: nextHist,
@@ -2547,8 +2734,7 @@ export function demoUpsertVendorPrice(
     workspace_id: workspaceId,
     vendor_id: input.vendor_id,
     item_id: input.item_id,
-    unit_price: unitPrice,
-    shipping,
+    ...price,
     lead_days: leadDays,
     effective_date: effDate,
     history: [],
@@ -3002,12 +3188,16 @@ export function demoSaveQuotes(
       (x) => x.id === q.vendor_id && x.workspace_id === pr.workspace_id,
     )
     if (!v) throw new Error('Vendor bukan milik saku ini.')
-    const price = Math.round(Number(q.unit_price))
-    if (!Number.isFinite(price) || price <= 0) {
+    if (currencyOf(q) !== currencyOf(v)) {
+      throw new Error(`Mata uang ${v.name} sudah berubah. Buka ulang penawaran.`)
+    }
+    const price = isForeign(v)
+      ? buildPriceFields(currencyOf(v), Number(q.unit_price_fx), Number(q.shipping_fx), q.fx_rate)
+      : buildPriceFields('IDR', q.unit_price, q.shipping)
+    if (!Number.isFinite(price.unit_price) || price.unit_price <= 0) {
       throw new Error('Harga satuan penawaran harus lebih dari 0.')
     }
-    const ship = Math.max(0, Math.round(Number(q.shipping) || 0))
-    return { q, v, price, ship }
+    return { q, v, price }
   })
 
   const chosenRows = validRows.filter((r) => r.q.is_chosen)
@@ -3015,13 +3205,9 @@ export function demoSaveQuotes(
     throw new Error('Pilih tepat satu vendor pemenang.')
   }
   const minTotal = Math.min(
-    ...validRows.map((r) => calcQuoteTotal(pr.qty, r.price, r.ship)),
+    ...validRows.map((r) => calcOrderTotal(pr.qty, r.price).totalIDR),
   )
-  const chosenTotal = calcQuoteTotal(
-    pr.qty,
-    chosenRows[0].price,
-    chosenRows[0].ship,
-  )
+  const chosenTotal = calcOrderTotal(pr.qty, chosenRows[0].price).totalIDR
   const cleanReason = reasonNonCheapest?.trim() || ''
   if (chosenTotal > minTotal && !cleanReason) {
     throw new Error('Alasan wajib diisi bila tidak memilih total termurah.')
@@ -3031,20 +3217,22 @@ export function demoSaveQuotes(
   const prevChosen = procurement.quotes.find(
     (x) => x.pr_id === prId && x.is_active && x.is_chosen,
   )
-  const chosenChanged = hasChosenQuoteChanged(pr.qty, prevChosen, chosenRows[0].q)
+  const chosenChanged = hasChosenQuoteChanged(prevChosen, {
+    vendor_id: chosenRows[0].v.id,
+    ...chosenRows[0].price,
+  })
   const shouldResetApproval =
     chosenChanged &&
     (pr.approval_status === 'approved' || pr.approval_status === 'rejected')
 
   const others = procurement.quotes.filter((x) => x.pr_id !== prId)
-  const replaced: Quote[] = validRows.map(({ q, v, price, ship }) => ({
+  const replaced: Quote[] = validRows.map(({ q, v, price }) => ({
     id: uid(),
     workspace_id: pr.workspace_id,
     pr_id: prId,
     vendor_id: v.id,
     vendor_name: v.name,
-    unit_price: price,
-    shipping: ship,
+    ...price,
     lead_days: Math.max(1, Math.round(Number(q.lead_days) || 2)),
     payment_term: q.payment_term || v.payment_term,
     source_date: q.source_date,
@@ -3139,7 +3327,7 @@ export function demoIssuePo(prId: string, input: PurchaseOrderInput): string {
   const ws = workspaces.find((w) => w.id === pr.workspace_id)
   const wsPos = procurement.pos.filter((p) => p.workspace_id === pr.workspace_id)
   const number = nextPoNumber(wsPos, input.date, ws?.po_number_format)
-  const totalAmount = calcQuoteTotal(pr.qty, chosen.unit_price, chosen.shipping)
+  const sum = calcOrderTotal(pr.qty, chosen)
   const nowIso = new Date().toISOString()
   const id = uid()
   const created: PurchaseOrder = {
@@ -3157,7 +3345,12 @@ export function demoIssuePo(prId: string, input: PurchaseOrderInput): string {
     qty_ordered: pr.qty,
     unit_price: chosen.unit_price,
     shipping: chosen.shipping,
-    total_amount: totalAmount,
+    total_amount: sum.totalIDR,
+    currency: sum.currency,
+    fx_rate: chosen.fx_rate ?? null,
+    unit_price_fx: chosen.unit_price_fx ?? null,
+    shipping_fx: chosen.shipping_fx ?? null,
+    total_fx: isForeign(chosen) ? sum.total : null,
     payment_term: chosen.payment_term,
     date: input.date.trim(),
     eta_date: input.eta_date.trim(),
@@ -3441,12 +3634,24 @@ export function demoSaveVendorInvoice(
   if (!Number.isFinite(qty) || qty <= 0) {
     throw new Error('Jumlah ditagih harus lebih dari 0.')
   }
-  const price = Math.round(Number(input.unit_price) || 0)
-  if (!Number.isFinite(price) || price <= 0) {
+  const price: Required<PriceFields> = buildPriceFields(
+    currencyOf(po),
+    input.unit_price,
+    input.shipping,
+    po.fx_rate,
+  )
+  if (!Number.isFinite(price.unit_price) || price.unit_price <= 0) {
     throw new Error('Harga satuan tagihan harus lebih dari 0.')
   }
-  const ship = Math.max(0, Math.round(Number(input.shipping) || 0))
-  const total = calcQuoteTotal(qty, price, ship)
+  const sum = calcOrderTotal(qty, price)
+  const amounts = {
+    unit_price: price.unit_price,
+    shipping: price.shipping,
+    total_amount: sum.totalIDR,
+    unit_price_fx: price.unit_price_fx,
+    shipping_fx: price.shipping_fx,
+    total_fx: isForeign(po) ? sum.total : null,
+  }
   const nowIso = new Date().toISOString()
 
   if (existingInv) {
@@ -3459,9 +3664,7 @@ export function demoSaveVendorInvoice(
               invoice_number: invNo,
               date: cleanDate,
               qty_billed: qty,
-              unit_price: price,
-              shipping: ship,
-              total_amount: total,
+              ...amounts,
               resolution: 'none',
               resolution_reason: null,
               resolved_at: null,
@@ -3483,9 +3686,7 @@ export function demoSaveVendorInvoice(
     invoice_number: invNo,
     date: cleanDate,
     qty_billed: qty,
-    unit_price: price,
-    shipping: ship,
-    total_amount: total,
+    ...amounts,
     resolution: 'none',
     resolution_reason: null,
     resolved_at: null,
@@ -3601,17 +3802,26 @@ export function demoPayVendorInvoice(
     throw new Error('Tagihan belum cocok atau masih menunggu revisi.')
   }
 
+  const fxRate = isForeign(po) ? roundRate(Number(input.fx_rate) || 0) : null
+  const amount = calcPaymentAmount(po, inv, fxRate)
+
   const number = nextDemoProcNumber(
     procurement.vendorPayments.map((p) => p.number),
     'PAY',
     cleanDate,
   )
   const extraNote = input.note?.trim() || null
-  const txNote = `Pembayaran ${po.number} (${inv.qty_billed} ${po.unit} ${po.item_name})${extraNote ? ` · ${extraNote}` : ''}`
+  const txNote =
+    paymentNote(
+      `${po.number} (${inv.qty_billed} ${po.unit} ${po.item_name})`,
+      currencyOf(po),
+      Number(inv.total_fx) || 0,
+      fxRate,
+    ) + (extraNote ? ` · ${extraNote}` : '')
   const txId = demoAddTransaction(
     {
       type: 'expense',
-      amount: match.payableAmount,
+      amount,
       category_id: findExpenseCategoryId(po.workspace_id, po.item_id),
       note: txNote,
       date: cleanDate,
@@ -3632,7 +3842,8 @@ export function demoPayVendorInvoice(
     vendor_invoice_id: inv.id,
     transaction_id: txId,
     date: cleanDate,
-    amount: match.payableAmount,
+    amount,
+    fx_rate: fxRate,
     payment_method: input.payment_method,
     note: extraNote,
     voided_at: null,

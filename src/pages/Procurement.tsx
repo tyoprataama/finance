@@ -19,14 +19,13 @@ import type {
   PurchaseOrder,
   PurchaseRequest,
   QuoteDraftRow,
+  VendorInvoice,
+  VendorPayment,
 } from '@/types'
 import {
   fmtNet,
   formatDateShortID,
   formatIDR,
-  formatNominalDraft,
-  groupThousands,
-  parseNominalInput,
   shiftDateISO,
   todayISO,
 } from '@/utils/format'
@@ -34,13 +33,16 @@ import { formatPaymentMethod, parseQtyInput } from '@/utils/receipt'
 import {
   buildQuoteComparisonRows,
   buildStageRows,
-  calcQuoteTotal,
+  calcFxDiff,
+  calcOrderTotal,
+  calcPaymentAmount,
   canClosePoShort,
   canRecordVendorInvoice,
   countTabNeedsAction,
   evaluateQuoteRow,
   evaluateVendorInvoiceMatch,
   getMinQuoteTotal,
+  getOriginalTotal,
   getPoReceivedQty,
   getProcurementCase,
   getSuggestedReorderQty,
@@ -50,13 +52,34 @@ import {
   nextPoNumber,
   parseNonNegativeQtyInput,
   findDuplicateVendorInvoice,
+  formatVendorPlace,
   validateGrnInput,
   validateQuoteSelection,
+  type OriginalAmount,
   type StageActionKind,
   type StageStatus,
 } from '@/utils/procurement'
 import {
+  buildPriceFields,
+  currencyLabel,
+  currencyOf,
+  fmtNetMoney,
+  formatFxDiff,
+  formatMoney,
+  formatRate,
+  isForeign,
+  moneyDraft,
+  moneyToInput,
+  originalPrice,
+  parseMoneyInput,
+  parseRateInput,
+  rateDraft,
+  rateToInput,
+  roundMoney,
+} from '@/utils/currency'
+import {
   ApprovalSheetPaper,
+  PaymentPaper,
   PurchaseOrderPaper,
 } from '@/components/ProcurementPaper'
 import { ProcurementSkeleton } from '@/components/PageSkeletons'
@@ -102,14 +125,72 @@ interface BannerNext {
   label: string
 }
 
+interface RfqRow extends QuoteDraftRow {
+  priceRaw: string
+  shipRaw: string
+  rateRaw: string
+}
+
 interface RfqDraft {
   pr: PurchaseRequest
-  rows: Array<
-    QuoteDraftRow & {
-      priceRaw: string
-      shipRaw: string
-    }
-  >
+  rows: RfqRow[]
+}
+
+function rfqInputTexts(r: QuoteDraftRow): Pick<RfqRow, 'priceRaw' | 'shipRaw' | 'rateRaw'> {
+  if (r.unit_price == null || r.unit_price <= 0) {
+    return { priceRaw: '', shipRaw: '', rateRaw: '' }
+  }
+  const { currency, unitPrice, shipping } = originalPrice({
+    ...r,
+    unit_price: r.unit_price,
+  })
+  return {
+    priceRaw: moneyToInput(unitPrice, currency),
+    shipRaw: moneyToInput(shipping, currency),
+    rateRaw: rateToInput(r.fx_rate),
+  }
+}
+
+/** Hitung ulang angka baris penawaran dari teks isian. Harga asing baru berlaku setelah kursnya terisi. */
+function applyRfqInput(r: RfqRow): RfqRow {
+  const currency = currencyOf(r)
+  const price = parseMoneyInput(r.priceRaw, currency)
+  const ship = parseMoneyInput(r.shipRaw || '0', currency, true)
+  const rate = isForeign(r) ? parseRateInput(r.rateRaw) : null
+  const complete = price.valid && (!rate || rate.valid)
+  const fields = complete
+    ? buildPriceFields(currency, price.value, ship.valid ? ship.value : 0, rate?.value)
+    : null
+  return {
+    ...r,
+    unit_price: fields?.unit_price ?? null,
+    shipping: fields?.shipping ?? 0,
+    fx_rate: fields?.fx_rate ?? null,
+    unit_price_fx: fields?.unit_price_fx ?? null,
+    shipping_fx: fields?.shipping_fx ?? null,
+    is_modified:
+      r.orig_price !== null && price.valid && price.value !== r.orig_price,
+    is_chosen: complete ? r.is_chosen : false,
+  }
+}
+
+/** "USD 26,50 + ongkir USD 45,00 = USD 310,00" dalam mata uang PO. */
+function invoiceBreakdown(po: PurchaseOrder, inv: VendorInvoice): string {
+  const currency = currencyOf(po)
+  const { unitPrice, shipping } = originalPrice({ ...inv, currency })
+  const total = isForeign(po) ? (inv.total_fx ?? 0) : inv.total_amount
+  const shipText = shipping > 0 ? ` + ongkir ${formatMoney(shipping, currency)}` : ''
+  return `${formatMoney(unitPrice, currency)}${shipText} = ${formatMoney(total, currency)}`
+}
+
+/** Nilai mata uang asli, ditulis kecil di bawah angka rupiah. */
+function OriginalNote({ amount }: { amount: OriginalAmount | null }) {
+  if (!amount) return null
+  return (
+    <div className="text-[11px] font-normal text-muted-foreground">
+      {formatMoney(amount.value, amount.currency)}
+    </div>
+  )
 }
 
 type ReasonActionKind =
@@ -239,6 +320,7 @@ export default function ProcurementPage() {
   const [payMethod, setPayMethod] = useState<PaymentMethod>('transfer')
   const [payDate, setPayDate] = useState(todayISO())
   const [payNote, setPayNote] = useState('')
+  const [payRateRaw, setPayRateRaw] = useState('')
   const [payErr, setPayErr] = useState<string | null>(null)
   const [paying, setPaying] = useState(false)
 
@@ -250,10 +332,16 @@ export default function ProcurementPage() {
   const [reasonErr, setReasonErr] = useState<string | null>(null)
   const [submittingReason, setSubmittingReason] = useState(false)
 
-  // Modal Pratinjau Cetak (PO atau Lembar Persetujuan)
+  // Modal Pratinjau Cetak (PO, Lembar Persetujuan, atau Bukti Pembayaran)
   const [printPreview, setPrintPreview] = useState<
     | { kind: 'po'; po: PurchaseOrder }
     | { kind: 'approval'; prId: string }
+    | {
+        kind: 'payment'
+        po: PurchaseOrder
+        invoice: VendorInvoice
+        payment: VendorPayment
+      }
     | null
   >(null)
 
@@ -354,28 +442,27 @@ export default function ProcurementPage() {
     if (!po) return null
     const grnQty = getPoReceivedQty(po.id, grns)
     const qtyParsed = parseQtyInput(vinvQtyRaw)
-    const priceParsed = vinvPriceRaw.trim()
-      ? parseNominalInput(vinvPriceRaw, false)
-      : { valid: false, value: 0, error: null }
-    const shipParsed = vinvShipRaw.trim()
-      ? parseNominalInput(vinvShipRaw, true)
-      : { valid: true, value: 0, error: null }
+    const currency = currencyOf(po)
+    const priceParsed = parseMoneyInput(vinvPriceRaw, currency)
+    const shipParsed = parseMoneyInput(vinvShipRaw || '0', currency, true)
     const billedTotal =
       qtyParsed.valid && priceParsed.valid && shipParsed.valid
-        ? calcQuoteTotal(qtyParsed.value, priceParsed.value, shipParsed.value)
+        ? calcOrderTotal(
+            qtyParsed.value,
+            buildPriceFields(currency, priceParsed.value, shipParsed.value, po.fx_rate),
+          ).total
         : null
-    const expectedGoods = Math.round(grnQty * Number(po.unit_price))
-    const poShipping = Math.round(Number(po.shipping) || 0)
-    const expectedTotal = expectedGoods + poShipping
-    const diff = billedTotal !== null ? billedTotal - expectedTotal : null
+    const expected = calcOrderTotal(grnQty, po)
     return {
       po,
+      currency,
       grnQty,
-      expectedGoods,
-      poShipping,
-      expectedTotal,
+      expected,
       billedTotal,
-      diff,
+      diff:
+        billedTotal !== null
+          ? roundMoney(billedTotal - expected.total, currency)
+          : null,
     }
   }, [vinvPoId, pos, grns, vinvQtyRaw, vinvPriceRaw, vinvShipRaw])
 
@@ -417,6 +504,16 @@ export default function ProcurementPage() {
     categories,
   ])
 
+  /** Rupiah yang akan keluar; null selama kurs vendor luar negeri belum diisi. */
+  const payPreview = useMemo(() => {
+    if (!payContext) return null
+    const { po, inv } = payContext
+    const rate = isForeign(po) ? parseRateInput(payRateRaw) : null
+    if (rate && !rate.valid) return null
+    const amount = calcPaymentAmount(po, inv, rate?.value)
+    return { amount, fxDiff: calcFxDiff(po, inv, amount) }
+  }, [payContext, payRateRaw])
+
   const rfqStats = useMemo(() => {
     if (!rfqDraft) {
       return {
@@ -429,7 +526,8 @@ export default function ProcurementPage() {
     const chosen = rfqDraft.rows.find((r) => r.is_chosen)
     const chosenTotal =
       chosen && chosen.unit_price && chosen.unit_price > 0
-        ? calcQuoteTotal(rfqDraft.pr.qty, chosen.unit_price, chosen.shipping)
+        ? calcOrderTotal(rfqDraft.pr.qty, { ...chosen, unit_price: chosen.unit_price })
+            .totalIDR
         : null
     const needsReason =
       minTotal !== null && chosenTotal !== null && chosenTotal > minTotal
@@ -539,60 +637,22 @@ export default function ProcurementPage() {
       pr,
       rows: baseRows.map((r) => ({
         ...r,
-        priceRaw:
-          r.unit_price != null && r.unit_price > 0
-            ? groupThousands(String(Math.round(r.unit_price)))
-            : '',
-        shipRaw:
-          r.unit_price != null && r.unit_price > 0
-            ? groupThousands(String(Math.round(r.shipping)))
-            : '',
+        ...rfqInputTexts(r),
       })),
     })
     setRfqReason(pr.reason_non_cheapest ?? '')
     setRfqErr(null)
   }
 
-  function updateRfqRowPrice(idx: number, raw: string) {
+  function updateRfqRow(
+    idx: number,
+    input: Partial<Pick<RfqRow, 'priceRaw' | 'shipRaw' | 'rateRaw'>>,
+  ) {
     if (!rfqDraft) return
-    const formatted = formatNominalDraft(raw)
-    const parsed = formatted.trim()
-      ? parseNominalInput(formatted, false)
-      : { valid: false, value: 0, error: null }
-    setRfqDraft({
-      ...rfqDraft,
-      rows: rfqDraft.rows.map((r, i) => {
-        if (i !== idx) return r
-        const nextPrice = parsed.valid ? parsed.value : null
-        return {
-          ...r,
-          priceRaw: formatted,
-          unit_price: nextPrice,
-          is_modified:
-            r.orig_price !== null && nextPrice !== null && nextPrice !== r.orig_price,
-          is_chosen: nextPrice ? r.is_chosen : false,
-        }
-      }),
-    })
-    if (rfqErr) setRfqErr(null)
-  }
-
-  function updateRfqRowShip(idx: number, raw: string) {
-    if (!rfqDraft) return
-    const formatted = formatNominalDraft(raw)
-    const parsed = formatted.trim()
-      ? parseNominalInput(formatted, true)
-      : { valid: true, value: 0, error: null }
     setRfqDraft({
       ...rfqDraft,
       rows: rfqDraft.rows.map((r, i) =>
-        i === idx
-          ? {
-              ...r,
-              shipRaw: formatted,
-              shipping: parsed.valid ? parsed.value : 0,
-            }
-          : r,
+        i === idx ? applyRfqInput({ ...r, ...input }) : r,
       ),
     })
     if (rfqErr) setRfqErr(null)
@@ -617,14 +677,19 @@ export default function ProcurementPage() {
 
     for (const r of rfqDraft.rows) {
       if (r.priceRaw.trim()) {
-        const p = parseNominalInput(r.priceRaw, false)
+        const p = parseMoneyInput(r.priceRaw, currencyOf(r))
         if (!p.valid) {
           setRfqErr(`${r.vendor_name}: ${p.error ?? 'Harga tidak valid.'}`)
           return
         }
+        const rate = isForeign(r) ? parseRateInput(r.rateRaw) : null
+        if (rate && !rate.valid) {
+          setRfqErr(`${r.vendor_name}: ${rate.error}`)
+          return
+        }
       }
       if (r.shipRaw.trim()) {
-        const s = parseNominalInput(r.shipRaw, true)
+        const s = parseMoneyInput(r.shipRaw, currencyOf(r), true)
         if (!s.valid) {
           setRfqErr(`${r.vendor_name}: ${s.error ?? 'Ongkir tidak valid.'}`)
           return
@@ -650,7 +715,7 @@ export default function ProcurementPage() {
       (q) => q.pr_id === rfqDraft.pr.id && q.is_active && q.is_chosen,
     )
     const nextChosen = check.payload.find((q) => q.is_chosen)
-    const changed = hasChosenQuoteChanged(rfqDraft.pr.qty, prevChosen, nextChosen)
+    const changed = hasChosenQuoteChanged(prevChosen, nextChosen)
     const prevApproval = rfqDraft.pr.approval_status
 
     setSavingRfq(true)
@@ -1053,14 +1118,12 @@ export default function ProcurementPage() {
       setVinvErr(qtyParsed.error ?? 'Jumlah ditagih tidak valid.')
       return
     }
-    const priceParsed = parseNominalInput(vinvPriceRaw, false)
+    const priceParsed = parseMoneyInput(vinvPriceRaw, vinvContext.currency)
     if (!priceParsed.valid) {
       setVinvErr(priceParsed.error ?? 'Harga satuan tagihan tidak valid.')
       return
     }
-    const shipParsed = vinvShipRaw.trim()
-      ? parseNominalInput(vinvShipRaw, true)
-      : { valid: true, value: 0, error: null }
+    const shipParsed = parseMoneyInput(vinvShipRaw || '0', vinvContext.currency, true)
     if (!shipParsed.valid) {
       setVinvErr(shipParsed.error ?? 'Ongkir tagihan tidak valid.')
       return
@@ -1080,17 +1143,22 @@ export default function ProcurementPage() {
       return
     }
 
-    const totalBilled = calcQuoteTotal(
+    const billed = calcOrderTotal(
       qtyParsed.value,
-      priceParsed.value,
-      shipParsed.value,
+      buildPriceFields(
+        vinvContext.currency,
+        priceParsed.value,
+        shipParsed.value,
+        vinvContext.po.fx_rate,
+      ),
     )
     const evalMatch = evaluateVendorInvoiceMatch(
       vinvContext.po,
       vinvContext.grnQty,
       {
         qty_billed: qtyParsed.value,
-        total_amount: totalBilled,
+        total_amount: billed.totalIDR,
+        total_fx: billed.total,
         resolution: 'none',
       },
     )
@@ -1136,6 +1204,7 @@ export default function ProcurementPage() {
     setPayMethod('transfer')
     setPayDate(todayISO())
     setPayNote('')
+    setPayRateRaw('')
     setPayErr(null)
   }
 
@@ -1147,11 +1216,17 @@ export default function ProcurementPage() {
       setPayErr('Tanggal pembayaran wajib diisi.')
       return
     }
+    const rate = isForeign(payContext.po) ? parseRateInput(payRateRaw) : null
+    if (rate && !rate.valid) {
+      setPayErr(rate.error)
+      return
+    }
     setPaying(true)
     const res = await payVendorInvoice(payContext.po.id, {
       date: payDate.trim(),
       payment_method: payMethod,
       note: payNote.trim() || null,
+      fx_rate: rate?.value ?? null,
     })
     setPaying(false)
     if (res.error) {
@@ -1202,6 +1277,18 @@ export default function ProcurementPage() {
     }
     setCasePrId(prId)
   }
+
+  const paymentPaper = printPreview?.kind === 'payment' && (
+    <PaymentPaper
+      profile={activeWorkspace}
+      po={printPreview.po}
+      invoice={printPreview.invoice}
+      payment={printPreview.payment}
+      vendorCity={formatVendorPlace(
+        vendors.find((v) => v.id === printPreview.po.vendor_id),
+      )}
+    />
+  )
 
   if (loading) return <ProcurementSkeleton />
   if (error) return <ErrorState message={error} onRetry={() => void reload()} />
@@ -1442,6 +1529,7 @@ export default function ProcurementPage() {
                               <TableCell>{r.chosenVendor}</TableCell>
                               <TableCell className="text-right font-semibold tabular-nums">
                                 {r.total > 0 ? formatIDR(r.total) : '—'}
+                                <OriginalNote amount={r.original} />
                               </TableCell>
                               <TableCell>
                                 <Badge
@@ -1508,6 +1596,7 @@ export default function ProcurementPage() {
                               </TableCell>
                               <TableCell className="text-right font-semibold tabular-nums">
                                 {formatIDR(r.total)}
+                                <OriginalNote amount={r.original} />
                               </TableCell>
                               <TableCell>
                                 <Badge
@@ -1667,7 +1756,7 @@ export default function ProcurementPage() {
                               </TableCell>
                               <TableCell className="text-right font-semibold tabular-nums">
                                 {r.billedAmount !== null
-                                  ? formatIDR(r.billedAmount)
+                                  ? formatMoney(r.billedAmount, r.currency)
                                   : '—'}
                               </TableCell>
                               <TableCell
@@ -1679,9 +1768,7 @@ export default function ProcurementPage() {
                               >
                                 {r.billedAmount === null
                                   ? '—'
-                                  : r.diff === 0
-                                    ? 'Rp0'
-                                    : fmtNet(r.diff)}
+                                  : fmtNetMoney(r.diff, r.currency)}
                               </TableCell>
                               <TableCell>
                                 <Badge
@@ -1747,6 +1834,7 @@ export default function ProcurementPage() {
                               <TableCell>{r.vendorName}</TableCell>
                               <TableCell className="text-right font-semibold tabular-nums">
                                 {formatIDR(r.amount)}
+                                <OriginalNote amount={r.original} />
                               </TableCell>
                               <TableCell className="text-muted-foreground">
                                 {formatDateShortID(r.date)}
@@ -1858,9 +1946,10 @@ export default function ProcurementPage() {
                             <span>
                               {r.vendorCount} vendor · {r.chosenVendor}
                             </span>
-                            <span className="font-bold tabular-nums text-foreground">
+                            <div className="shrink-0 text-right font-bold tabular-nums text-foreground">
                               {r.total > 0 ? formatIDR(r.total) : '—'}
-                            </span>
+                              <OriginalNote amount={r.original} />
+                            </div>
                           </div>
                           <div>
                             <Button
@@ -1905,9 +1994,10 @@ export default function ProcurementPage() {
                           </p>
                           <div className="flex items-center justify-between gap-2 text-xs text-muted-foreground">
                             <span>{r.vendorName}</span>
-                            <span className="font-bold tabular-nums text-foreground">
+                            <div className="shrink-0 text-right font-bold tabular-nums text-foreground">
                               {formatIDR(r.total)}
-                            </span>
+                              <OriginalNote amount={r.original} />
+                            </div>
                           </div>
                           <div>
                             <Button
@@ -2019,11 +2109,11 @@ export default function ProcurementPage() {
                               Tagih:{' '}
                               <b className="tabular-nums text-foreground">
                                 {r.billedAmount !== null
-                                  ? formatIDR(r.billedAmount)
+                                  ? formatMoney(r.billedAmount, r.currency)
                                   : '—'}
                               </b>
                               {r.billedAmount !== null &&
-                                ` · Selisih: ${r.diff === 0 ? 'Rp0' : fmtNet(r.diff)}`}
+                                ` · Selisih: ${fmtNetMoney(r.diff, r.currency)}`}
                             </span>
                           </div>
                           <div>
@@ -2068,9 +2158,10 @@ export default function ProcurementPage() {
                             <span>
                               {r.vendorName} · {formatDateShortID(r.date)}
                             </span>
-                            <span className="font-bold tabular-nums text-foreground">
+                            <div className="shrink-0 text-right font-bold tabular-nums text-foreground">
                               {formatIDR(r.amount)}
-                            </span>
+                              <OriginalNote amount={r.original} />
+                            </div>
                           </div>
                           <div>
                             <Button
@@ -2262,7 +2353,9 @@ export default function ProcurementPage() {
                           <TableHead>Vendor</TableHead>
                           <TableHead>Harga/{rfqDraft.pr.unit}</TableHead>
                           <TableHead className="text-right">Jumlah</TableHead>
-                          <TableHead>Ongkir (Rp)</TableHead>
+                          <TableHead>
+                            {rfqDraft.rows.some(isForeign) ? 'Ongkir' : 'Ongkir (Rp)'}
+                          </TableHead>
                           <TableHead className="text-right">Total</TableHead>
                           <TableHead>Lama kirim</TableHead>
                           <TableHead>Termin</TableHead>
@@ -2309,38 +2402,75 @@ export default function ProcurementPage() {
                                 </div>
                               </TableCell>
                               <TableCell>
-                                <Input
-                                  type="text"
-                                  inputMode="decimal"
-                                  value={r.priceRaw}
-                                  onChange={(e) =>
-                                    updateRfqRowPrice(idx, e.target.value)
-                                  }
-                                  placeholder="Kosong"
-                                  className="w-28 tabular-nums"
-                                  aria-label={`Harga ${r.vendor_name}`}
-                                />
+                                <div className="flex items-center gap-1.5">
+                                  {isForeign(r) && (
+                                    <span className="w-8 text-xs text-muted-foreground">
+                                      {r.currency}
+                                    </span>
+                                  )}
+                                  <Input
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={r.priceRaw}
+                                    onChange={(e) =>
+                                      updateRfqRow(idx, {
+                                        priceRaw: moneyDraft(e.target.value, currencyOf(r)),
+                                      })
+                                    }
+                                    placeholder="Kosong"
+                                    className="w-28 tabular-nums"
+                                    aria-label={`Harga ${r.vendor_name}`}
+                                  />
+                                </div>
+                                {isForeign(r) && (
+                                  <div className="mt-1.5 flex items-center gap-1.5">
+                                    <span className="w-8 text-xs text-muted-foreground">
+                                      Kurs
+                                    </span>
+                                    <Input
+                                      type="text"
+                                      inputMode="decimal"
+                                      value={r.rateRaw}
+                                      onChange={(e) =>
+                                        updateRfqRow(idx, { rateRaw: rateDraft(e.target.value, currencyOf(r)) })
+                                      }
+                                      placeholder="mis. 16.250"
+                                      className="w-28 tabular-nums"
+                                      aria-label={`Kurs ${r.currency} ${r.vendor_name}`}
+                                    />
+                                  </div>
+                                )}
                               </TableCell>
                               <TableCell className="text-right whitespace-nowrap tabular-nums">
                                 {rfqDraft.pr.qty} {rfqDraft.pr.unit}
                               </TableCell>
                               <TableCell>
-                                <Input
-                                  type="text"
-                                  inputMode="decimal"
-                                  value={r.shipRaw}
-                                  onChange={(e) =>
-                                    updateRfqRowShip(idx, e.target.value)
-                                  }
-                                  placeholder="0"
-                                  className="w-24 tabular-nums"
-                                  aria-label={`Ongkir ${r.vendor_name}`}
-                                />
+                                <div className="flex items-center gap-1.5">
+                                  {isForeign(r) && (
+                                    <span className="text-xs text-muted-foreground">
+                                      {r.currency}
+                                    </span>
+                                  )}
+                                  <Input
+                                    type="text"
+                                    inputMode="decimal"
+                                    value={r.shipRaw}
+                                    onChange={(e) =>
+                                      updateRfqRow(idx, {
+                                        shipRaw: moneyDraft(e.target.value, currencyOf(r)),
+                                      })
+                                    }
+                                    placeholder="0"
+                                    className="w-24 tabular-nums"
+                                    aria-label={`Ongkir ${r.vendor_name}`}
+                                  />
+                                </div>
                               </TableCell>
                               <TableCell className="text-right font-semibold tabular-nums">
                                 <div>
                                   {m.total !== null ? formatIDR(m.total) : '—'}
                                 </div>
+                                <OriginalNote amount={m.original} />
                                 {m.isCheapest && (
                                   <Badge
                                     variant="outline"
@@ -2354,7 +2484,7 @@ export default function ProcurementPage() {
                                 {r.lead_days ? `${r.lead_days} hari` : '—'}
                               </TableCell>
                               <TableCell>
-                                <Badge variant="outline">
+                                <Badge variant="outline" className="whitespace-nowrap">
                                   {r.payment_term}
                                 </Badge>
                               </TableCell>
@@ -2412,7 +2542,9 @@ export default function ProcurementPage() {
                                 Termurah
                               </Badge>
                             ) : (
-                              <Badge variant="outline">{r.payment_term}</Badge>
+                              <Badge variant="outline" className="shrink-0 whitespace-nowrap">
+                                {r.payment_term}
+                              </Badge>
                             )}
                           </div>
                           <p className="text-[11px] text-muted-foreground">
@@ -2425,13 +2557,16 @@ export default function ProcurementPage() {
                             <div className="space-y-1">
                               <Label className="text-[11px] text-muted-foreground">
                                 Harga/{rfqDraft.pr.unit}
+                                {isForeign(r) && ` (${r.currency})`}
                               </Label>
                               <Input
                                 type="text"
                                 inputMode="decimal"
                                 value={r.priceRaw}
                                 onChange={(e) =>
-                                  updateRfqRowPrice(idx, e.target.value)
+                                  updateRfqRow(idx, {
+                                    priceRaw: moneyDraft(e.target.value, currencyOf(r)),
+                                  })
                                 }
                                 placeholder="Kosong"
                                 className="tabular-nums"
@@ -2439,19 +2574,42 @@ export default function ProcurementPage() {
                             </div>
                             <div className="space-y-1">
                               <Label className="text-[11px] text-muted-foreground">
-                                Ongkir (Rp)
+                                Ongkir ({currencyLabel(currencyOf(r))})
                               </Label>
                               <Input
                                 type="text"
                                 inputMode="decimal"
                                 value={r.shipRaw}
                                 onChange={(e) =>
-                                  updateRfqRowShip(idx, e.target.value)
+                                  updateRfqRow(idx, {
+                                    shipRaw: moneyDraft(e.target.value, currencyOf(r)),
+                                  })
                                 }
                                 placeholder="0"
                                 className="tabular-nums"
                               />
                             </div>
+                            {isForeign(r) && (
+                              <div className="col-span-2 space-y-1">
+                                <Label
+                                  htmlFor={`rfq-rate-mob-${idx}`}
+                                  className="text-[11px] text-muted-foreground"
+                                >
+                                  Kurs (Rp per 1 {r.currency})
+                                </Label>
+                                <Input
+                                  id={`rfq-rate-mob-${idx}`}
+                                  type="text"
+                                  inputMode="decimal"
+                                  value={r.rateRaw}
+                                  onChange={(e) =>
+                                    updateRfqRow(idx, { rateRaw: rateDraft(e.target.value, currencyOf(r)) })
+                                  }
+                                  placeholder="mis. 16.250"
+                                  className="tabular-nums"
+                                />
+                              </div>
+                            )}
                           </div>
                           <div className="flex justify-between text-xs text-muted-foreground">
                             <span>
@@ -2459,6 +2617,7 @@ export default function ProcurementPage() {
                               <b className="tabular-nums text-foreground">
                                 {m.total !== null ? formatIDR(m.total) : '—'}
                               </b>
+                              <OriginalNote amount={m.original} />
                             </span>
                             <span>
                               Selisih acuan:{' '}
@@ -2551,18 +2710,33 @@ export default function ProcurementPage() {
                   </div>
                   <div className="flex justify-between gap-2">
                     <span className="text-muted-foreground">Total PO</span>
-                    <span className="font-bold tabular-nums">
+                    <div className="text-right font-bold tabular-nums">
                       {poCase.chosenQuote
                         ? formatIDR(
-                            calcQuoteTotal(
-                              poCase.pr.qty,
-                              poCase.chosenQuote.unit_price,
-                              poCase.chosenQuote.shipping,
-                            ),
+                            calcOrderTotal(poCase.pr.qty, poCase.chosenQuote).totalIDR,
                           )
                         : '—'}
-                    </span>
+                      {poCase.chosenQuote && (
+                        <OriginalNote
+                          amount={getOriginalTotal(poCase.pr.qty, poCase.chosenQuote)}
+                        />
+                      )}
+                    </div>
                   </div>
+                  {isForeign(poCase.chosenQuote) && (
+                    <>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-muted-foreground">Kurs PO</span>
+                        <span className="font-semibold tabular-nums">
+                          {formatRate(poCase.chosenQuote?.fx_rate)}
+                        </span>
+                      </div>
+                      <p className="text-muted-foreground">
+                        Kurs ini terkunci setelah PO terbit. Untuk menggantinya, ubah
+                        dulu di penawaran (perlu disetujui ulang).
+                      </p>
+                    </>
+                  )}
                 </div>
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-1.5">
@@ -2761,15 +2935,10 @@ export default function ProcurementPage() {
                             {q.is_chosen ? '✓ ' : ''}
                             {q.vendor_name}
                           </span>
-                          <span className="font-semibold tabular-nums">
-                            {formatIDR(
-                              calcQuoteTotal(
-                                activeCase.pr.qty,
-                                q.unit_price,
-                                q.shipping,
-                              ),
-                            )}
-                          </span>
+                          <div className="shrink-0 text-right font-semibold tabular-nums">
+                            {formatIDR(calcOrderTotal(activeCase.pr.qty, q).totalIDR)}
+                            <OriginalNote amount={getOriginalTotal(activeCase.pr.qty, q)} />
+                          </div>
                         </div>
                       ))}
                     </div>
@@ -2813,6 +2982,11 @@ export default function ProcurementPage() {
                       <b className="tabular-nums text-foreground">
                         {formatIDR(activeCase.activePo.total_amount)}
                       </b>
+                      {isForeign(activeCase.activePo) &&
+                        ` (${formatMoney(
+                          activeCase.activePo.total_fx ?? 0,
+                          currencyOf(activeCase.activePo),
+                        )} · kurs ${formatRate(activeCase.activePo.fx_rate)})`}
                     </p>
                     {activeCase.activePo.closed_short && (
                       <p className="text-muted-foreground">
@@ -2883,15 +3057,16 @@ export default function ProcurementPage() {
                       Ditagih:{' '}
                       <b className="tabular-nums">
                         {activeCase.vendorInvoice.qty_billed} ×{' '}
-                        {formatIDR(activeCase.vendorInvoice.unit_price)}
-                        {activeCase.vendorInvoice.shipping > 0
-                          ? ` + ongkir ${formatIDR(activeCase.vendorInvoice.shipping)}`
-                          : ''}{' '}
-                        = {formatIDR(activeCase.vendorInvoice.total_amount)}
+                        {invoiceBreakdown(activeCase.activePo, activeCase.vendorInvoice)}
                       </b>
                       {activeCase.invoiceDiff !== 0 && (
                         <span className="ml-2 font-semibold text-expense-foreground">
-                          (Selisih {fmtNet(activeCase.invoiceDiff)})
+                          (Selisih{' '}
+                          {fmtNetMoney(
+                            activeCase.invoiceDiff,
+                            currencyOf(activeCase.activePo),
+                          )}
+                          )
                         </span>
                       )}
                     </p>
@@ -2935,6 +3110,21 @@ export default function ProcurementPage() {
                         ? ` · ${activeCase.vendorPayment.note}`
                         : ''}
                     </p>
+                    {activeCase.vendorPayment.fx_rate &&
+                      activeCase.activePo &&
+                      activeCase.vendorInvoice && (
+                        <p className="text-muted-foreground">
+                          Kurs bayar {formatRate(activeCase.vendorPayment.fx_rate)} (kurs
+                          PO {formatRate(activeCase.activePo.fx_rate)}) ·{' '}
+                          {formatFxDiff(
+                            calcFxDiff(
+                              activeCase.activePo,
+                              activeCase.vendorInvoice,
+                              activeCase.vendorPayment.amount,
+                            ),
+                          )}
+                        </p>
+                      )}
                   </div>
                 )}
               </div>
@@ -3042,6 +3232,26 @@ export default function ProcurementPage() {
                       Cetak PO
                     </Button>
                   )}
+
+                  {activeCase.activePo &&
+                    activeCase.vendorInvoice &&
+                    activeCase.vendorPayment && (
+                      <Button
+                        type="button"
+                        variant="outline"
+                        onClick={() =>
+                          setPrintPreview({
+                            kind: 'payment',
+                            po: activeCase.activePo!,
+                            invoice: activeCase.vendorInvoice!,
+                            payment: activeCase.vendorPayment!,
+                          })
+                        }
+                      >
+                        <Printer className="h-4 w-4" />
+                        Cetak bukti bayar
+                      </Button>
+                    )}
 
                   {!activeCase.pr.voided_at && !activeCase.activePo && (
                     <Button
@@ -3210,7 +3420,7 @@ export default function ProcurementPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Dialog Pratinjau & Cetak PO / Persetujuan */}
+      {/* Dialog Pratinjau & Cetak PO / Persetujuan / Bukti Pembayaran */}
       <Dialog
         open={Boolean(printPreview)}
         onOpenChange={(o) => {
@@ -3231,10 +3441,38 @@ export default function ProcurementPage() {
                 <PurchaseOrderPaper
                   profile={activeWorkspace}
                   po={printPreview.po}
-                  vendorCity={
-                    vendors.find((v) => v.id === printPreview.po.vendor_id)?.city
-                  }
+                  vendorCity={formatVendorPlace(
+                    vendors.find((v) => v.id === printPreview.po.vendor_id),
+                  )}
                 />
+              </div>
+              <DialogFooter>
+                <Button
+                  type="button"
+                  variant="outline"
+                  onClick={() => setPrintPreview(null)}
+                >
+                  Tutup
+                </Button>
+                <Button type="button" onClick={() => window.print()}>
+                  <Printer className="h-4 w-4" />
+                  Cetak
+                </Button>
+              </DialogFooter>
+            </>
+          )}
+
+          {printPreview?.kind === 'payment' && (
+            <>
+              <DialogHeader>
+                <DialogTitle>Pembayaran {printPreview.payment.number}</DialogTitle>
+                <DialogDescription>
+                  {printPreview.po.vendor_name} ·{' '}
+                  {formatDateShortID(printPreview.payment.date)}
+                </DialogDescription>
+              </DialogHeader>
+              <div className="rounded-lg border border-border bg-muted/40 p-3">
+                {paymentPaper}
               </div>
               <DialogFooter>
                 <Button
@@ -3461,14 +3699,14 @@ export default function ProcurementPage() {
                     />
                   </div>
                   <div className="space-y-1.5">
-                    <Label htmlFor="vi-price">Harga satuan (Rp)</Label>
+                    <Label htmlFor="vi-price">Harga satuan ({currencyLabel(vinvContext.currency)})</Label>
                     <Input
                       id="vi-price"
                       type="text"
                       inputMode="decimal"
                       value={vinvPriceRaw}
                       onChange={(e) => {
-                        setVinvPriceRaw(formatNominalDraft(e.target.value))
+                        setVinvPriceRaw(moneyDraft(e.target.value, vinvContext.currency))
                         if (vinvErr) setVinvErr(null)
                       }}
                       placeholder="Isi harga"
@@ -3477,14 +3715,14 @@ export default function ProcurementPage() {
                   </div>
                 </div>
                 <div className="space-y-1.5">
-                  <Label htmlFor="vi-ship">Ongkir ditagih (Rp)</Label>
+                  <Label htmlFor="vi-ship">Ongkir ditagih ({currencyLabel(vinvContext.currency)})</Label>
                   <Input
                     id="vi-ship"
                     type="text"
                     inputMode="decimal"
                     value={vinvShipRaw}
                     onChange={(e) => {
-                      setVinvShipRaw(formatNominalDraft(e.target.value))
+                      setVinvShipRaw(moneyDraft(e.target.value, vinvContext.currency))
                       if (vinvErr) setVinvErr(null)
                     }}
                     placeholder="0"
@@ -3495,23 +3733,27 @@ export default function ProcurementPage() {
                   <div className="flex justify-between gap-2">
                     <span className="text-muted-foreground">
                       Diterima ({vinvContext.grnQty} ×{' '}
-                      {formatIDR(vinvContext.po.unit_price)})
+                      {formatMoney(
+                        originalPrice(vinvContext.po).unitPrice,
+                        vinvContext.currency,
+                      )}
+                      )
                     </span>
                     <span className="font-semibold tabular-nums">
-                      {formatIDR(vinvContext.expectedGoods)}
+                      {formatMoney(vinvContext.expected.goods, vinvContext.currency)}
                     </span>
                   </div>
                   <div className="flex justify-between gap-2">
                     <span className="text-muted-foreground">Ongkir di PO</span>
                     <span className="font-semibold tabular-nums">
-                      {formatIDR(vinvContext.poShipping)}
+                      {formatMoney(vinvContext.expected.shipping, vinvContext.currency)}
                     </span>
                   </div>
                   <div className="flex justify-between gap-2">
                     <span className="text-muted-foreground">Ditagih</span>
                     <span className="font-semibold tabular-nums">
                       {vinvContext.billedTotal !== null
-                        ? formatIDR(vinvContext.billedTotal)
+                        ? formatMoney(vinvContext.billedTotal, vinvContext.currency)
                         : '—'}
                     </span>
                   </div>
@@ -3528,7 +3770,7 @@ export default function ProcurementPage() {
                     >
                       {vinvContext.diff === null
                         ? '—'
-                        : fmtNet(vinvContext.diff)}
+                        : fmtNetMoney(vinvContext.diff, vinvContext.currency)}
                     </span>
                   </div>
                 </div>
@@ -3594,13 +3836,69 @@ export default function ProcurementPage() {
                       {payContext.categoryName}
                     </span>
                   </div>
+                  {isForeign(payContext.po) && (
+                    <>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-muted-foreground">Tagihan</span>
+                        <span className="font-semibold tabular-nums">
+                          {formatMoney(
+                            payContext.inv.total_fx ?? 0,
+                            currencyOf(payContext.po),
+                          )}
+                        </span>
+                      </div>
+                      <div className="flex justify-between gap-2">
+                        <span className="text-muted-foreground">
+                          Nilai pada kurs PO ({formatRate(payContext.po.fx_rate)})
+                        </span>
+                        <span className="font-semibold tabular-nums">
+                          {formatIDR(payContext.info.payableAmount)}
+                        </span>
+                      </div>
+                    </>
+                  )}
                   <div className="flex justify-between gap-2 pt-1 text-sm font-bold">
                     <span>Jumlah bayar</span>
                     <span className="tabular-nums text-expense-foreground">
-                      −{formatIDR(payContext.info.payableAmount)}
+                      {payPreview ? `−${formatIDR(payPreview.amount)}` : 'Isi kurs dulu'}
                     </span>
                   </div>
+                  {isForeign(payContext.po) && payPreview && (
+                    <p
+                      className={`text-right font-semibold ${
+                        payPreview.fxDiff > 0
+                          ? 'text-expense-foreground'
+                          : payPreview.fxDiff < 0
+                            ? 'text-income-foreground'
+                            : 'text-muted-foreground'
+                      }`}
+                    >
+                      {formatFxDiff(payPreview.fxDiff)}
+                    </p>
+                  )}
                 </div>
+                {isForeign(payContext.po) && (
+                  <div className="space-y-1.5">
+                    <Label htmlFor="pay-rate">
+                      Kurs saat bayar (Rp per 1 {payContext.po.currency})
+                    </Label>
+                    <Input
+                      id="pay-rate"
+                      type="text"
+                      inputMode="decimal"
+                      value={payRateRaw}
+                      onChange={(e) => {
+                        setPayRateRaw(rateDraft(e.target.value, currencyOf(payContext.po)))
+                        if (payErr) setPayErr(null)
+                      }}
+                      placeholder="Salin dari bukti transfer bank"
+                      className="tabular-nums"
+                    />
+                    <p className="text-[11px] text-muted-foreground">
+                      Biaya admin bank tidak termasuk; catat terpisah di Transaksi.
+                    </p>
+                  </div>
+                )}
                 <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
                   <div className="space-y-1.5">
                     <Label htmlFor="pay-method">Metode bayar</Label>
@@ -3722,7 +4020,7 @@ export default function ProcurementPage() {
         </DialogContent>
       </Dialog>
 
-      {/* Portal cetak PO / Persetujuan di luar DialogContent */}
+      {/* Portal cetak PO / Persetujuan / Bukti Pembayaran di luar DialogContent */}
       {printPreview &&
         typeof document !== 'undefined' &&
         createPortal(
@@ -3731,10 +4029,12 @@ export default function ProcurementPage() {
               <PurchaseOrderPaper
                 profile={activeWorkspace}
                 po={printPreview.po}
-                vendorCity={
-                  vendors.find((v) => v.id === printPreview.po.vendor_id)?.city
-                }
+                vendorCity={formatVendorPlace(
+                  vendors.find((v) => v.id === printPreview.po.vendor_id),
+                )}
               />
+            ) : printPreview.kind === 'payment' ? (
+              paymentPaper
             ) : (
               previewApprovalCase && (
                 <ApprovalSheetPaper

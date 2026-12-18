@@ -3,16 +3,31 @@ import { Loader2, Plus } from 'lucide-react'
 import { toast } from 'sonner'
 import { useFinanceData } from '@/context/FinanceDataContext'
 import { useProcurement } from '@/hooks/useProcurement'
-import type { Vendor, VendorPrice } from '@/types'
+import type { Currency, Vendor, VendorPrice, VendorPriceHistoryEntry } from '@/types'
 import {
   formatDateShortID,
   formatIDR,
-  formatNominalDraft,
-  groupThousands,
-  parseNominalInput,
   todayISO,
 } from '@/utils/format'
-import { validateVendorInput } from '@/utils/procurement'
+import { formatVendorPlace, validateVendorInput } from '@/utils/procurement'
+import {
+  CURRENCIES,
+  DEFAULT_COUNTRY,
+  buildPriceFields,
+  currencyLabel,
+  currencyOf,
+  formatMoney,
+  formatRate,
+  isForeign,
+  moneyDraft,
+  moneyToInput,
+  originalPrice,
+  parseMoneyInput,
+  parseRateInput,
+  rateDraft,
+  rateToInput,
+  type PriceFields,
+} from '@/utils/currency'
 import { VendorsSkeleton } from '@/components/PageSkeletons'
 import { ErrorState } from '@/components/ErrorState'
 import { FadeIn } from '@/components/FadeUp'
@@ -58,12 +73,42 @@ import {
 
 const PAYMENT_TERMS = ['COD', 'Net 7', 'Net 14', 'Net 30'] as const
 
+function unitPriceText(row: PriceFields): string {
+  const { currency, unitPrice } = originalPrice(row)
+  return formatMoney(unitPrice, currency)
+}
+
+function shippingText(row: PriceFields): string {
+  const { currency, shipping } = originalPrice(row)
+  return formatMoney(shipping, currency)
+}
+
+function historyText(history: VendorPriceHistoryEntry[]): string {
+  return history
+    .map((h) => {
+      const rate = isForeign(h) ? `, kurs ${formatRate(h.fx_rate)}` : ''
+      return `${unitPriceText(h)} (${formatDateShortID(h.effective_date)}${rate})`
+    })
+    .join(' → ')
+}
+
+/** Baris kecil "kurs · setara rupiah" untuk harga mata uang asing. */
+function RateNote({ vp }: { vp: VendorPrice }) {
+  if (!isForeign(vp)) return null
+  return (
+    <div className="text-[11px] font-normal text-muted-foreground">
+      Kurs {formatRate(vp.fx_rate)} = {formatIDR(vp.unit_price)}
+    </div>
+  )
+}
+
 export default function VendorsPage() {
   const { activeWorkspace, isBusiness } = useFinanceData()
   const {
     vendors,
     items,
     vendorPrices,
+    fxSchemaMissing,
     loading,
     error,
     reload,
@@ -82,6 +127,8 @@ export default function VendorsPage() {
   const [vName, setVName] = useState('')
   const [vSpec, setVSpec] = useState('')
   const [vCity, setVCity] = useState('')
+  const [vCountry, setVCountry] = useState(DEFAULT_COUNTRY)
+  const [vCurrency, setVCurrency] = useState<Currency>('IDR')
   const [vPhone, setVPhone] = useState('')
   const [vTerm, setVTerm] = useState('Net 14')
   const [vErr, setVErr] = useState<string | null>(null)
@@ -101,6 +148,7 @@ export default function VendorsPage() {
   const [vpItemId, setVpItemId] = useState('')
   const [vpPriceRaw, setVpPriceRaw] = useState('')
   const [vpShipRaw, setVpShipRaw] = useState('0')
+  const [vpRateRaw, setVpRateRaw] = useState('')
   const [vpLeadDays, setVpLeadDays] = useState('2')
   const [vpDate, setVpDate] = useState(todayISO())
   const [vpErr, setVpErr] = useState<string | null>(null)
@@ -124,6 +172,16 @@ export default function VendorsPage() {
     return map
   }, [vendorPrices])
 
+  const priceCurrency = currencyOf(detailVendor)
+  const priceIsForeign = isForeign(detailVendor)
+
+  const vpPreview = useMemo(() => {
+    const price = parseMoneyInput(vpPriceRaw, priceCurrency)
+    const rate = parseRateInput(vpRateRaw)
+    if (priceCurrency === 'IDR' || !price.valid || !rate.valid) return null
+    return buildPriceFields(priceCurrency, price.value, 0, rate.value).unit_price
+  }, [vpPriceRaw, vpRateRaw, priceCurrency])
+
   const detailPrices = useMemo(() => {
     if (!detailVendor) return []
     const itemMap = new Map(items.map((it) => [it.id, it]))
@@ -137,6 +195,8 @@ export default function VendorsPage() {
     setVName('')
     setVSpec('')
     setVCity('')
+    setVCountry(DEFAULT_COUNTRY)
+    setVCurrency('IDR')
     setVPhone('')
     setVTerm('Net 14')
     setVErr(null)
@@ -148,6 +208,8 @@ export default function VendorsPage() {
     setVName(v.name)
     setVSpec(v.specialty ?? '')
     setVCity(v.city ?? '')
+    setVCountry(v.country || DEFAULT_COUNTRY)
+    setVCurrency(currencyOf(v))
     setVPhone(v.phone ?? '')
     setVTerm(v.payment_term || 'Net 14')
     setVErr(null)
@@ -173,6 +235,8 @@ export default function VendorsPage() {
       name: check.cleanName,
       specialty: vSpec.trim() || null,
       city: vCity.trim() || null,
+      country: vCountry.trim() || DEFAULT_COUNTRY,
+      currency: vCurrency,
       phone: check.cleanPhone,
       payment_term: vTerm,
     }
@@ -209,15 +273,20 @@ export default function VendorsPage() {
   function openPriceModal(existing: VendorPrice | null) {
     setEditingPrice(existing)
     if (existing) {
+      // Harga lama dalam mata uang lain tidak diisikan: angkanya tidak berlaku lagi
+      const same = currencyOf(existing) === priceCurrency
+      const old = originalPrice(existing)
       setVpItemId(existing.item_id)
-      setVpPriceRaw(groupThousands(String(Math.round(existing.unit_price))))
-      setVpShipRaw(groupThousands(String(Math.round(existing.shipping))))
+      setVpPriceRaw(same ? moneyToInput(old.unitPrice, old.currency) : '')
+      setVpShipRaw(same ? moneyToInput(old.shipping, old.currency) : '0')
+      setVpRateRaw(same ? rateToInput(existing.fx_rate) : '')
       setVpLeadDays(String(existing.lead_days || 2))
       setVpDate(todayISO())
     } else {
       setVpItemId(activeItems[0]?.id ?? '')
       setVpPriceRaw('')
       setVpShipRaw('0')
+      setVpRateRaw('')
       setVpLeadDays('2')
       setVpDate(todayISO())
     }
@@ -233,14 +302,19 @@ export default function VendorsPage() {
       setVpErr('Pilih barang terlebih dahulu.')
       return
     }
-    const parsedPrice = parseNominalInput(vpPriceRaw, false)
+    const parsedPrice = parseMoneyInput(vpPriceRaw, priceCurrency)
     if (!parsedPrice.valid) {
       setVpErr(parsedPrice.error ?? 'Harga per satuan wajib lebih dari 0.')
       return
     }
-    const parsedShip = parseNominalInput(vpShipRaw || '0', true)
+    const parsedShip = parseMoneyInput(vpShipRaw || '0', priceCurrency, true)
     if (!parsedShip.valid) {
       setVpErr(parsedShip.error ?? 'Ongkir tidak valid.')
+      return
+    }
+    const parsedRate = priceIsForeign ? parseRateInput(vpRateRaw) : null
+    if (parsedRate && !parsedRate.valid) {
+      setVpErr(parsedRate.error)
       return
     }
     const days = Math.round(Number(vpLeadDays))
@@ -259,6 +333,7 @@ export default function VendorsPage() {
       item_id: vpItemId,
       unit_price: parsedPrice.value,
       shipping: parsedShip.value,
+      fx_rate: parsedRate?.value ?? null,
       lead_days: days,
       effective_date: vpDate.trim(),
     })
@@ -358,10 +433,13 @@ export default function VendorsPage() {
                               {v.specialty || '—'}
                             </TableCell>
                             <TableCell className="text-muted-foreground">
-                              {v.city || '—'}
+                              {formatVendorPlace(v) || '—'}
                             </TableCell>
-                            <TableCell>
+                            <TableCell className="space-x-1">
                               <Badge variant="outline">{v.payment_term}</Badge>
+                              {isForeign(v) && (
+                                <Badge variant="secondary">{v.currency}</Badge>
+                              )}
                             </TableCell>
                             <TableCell className="text-right tabular-nums">
                               {count} barang
@@ -415,11 +493,16 @@ export default function VendorsPage() {
                       >
                         <div className="flex items-start justify-between gap-2">
                           <span className="font-semibold">{v.name}</span>
-                          <Badge variant="outline">{v.payment_term}</Badge>
+                          <span className="flex shrink-0 gap-1">
+                            {isForeign(v) && (
+                              <Badge variant="secondary">{v.currency}</Badge>
+                            )}
+                            <Badge variant="outline">{v.payment_term}</Badge>
+                          </span>
                         </div>
                         <div className="flex flex-wrap justify-between gap-2 text-xs text-muted-foreground">
                           <span>
-                            {v.city || '—'} · {count} harga
+                            {formatVendorPlace(v) || '—'} · {count} harga
                           </span>
                           <span>{v.phone || '—'}</span>
                         </div>
@@ -506,6 +589,53 @@ export default function VendorsPage() {
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
+                <Label htmlFor="v-country">Negara</Label>
+                <Input
+                  id="v-country"
+                  value={vCountry}
+                  disabled={fxSchemaMissing}
+                  onChange={(e) => setVCountry(e.target.value)}
+                  placeholder={DEFAULT_COUNTRY}
+                />
+              </div>
+              <div className="space-y-1.5">
+                <Label htmlFor="v-currency">Mata uang</Label>
+                <Select
+                  value={vCurrency}
+                  onValueChange={(v) => setVCurrency(v as Currency)}
+                  disabled={fxSchemaMissing}
+                >
+                  <SelectTrigger id="v-currency">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    {CURRENCIES.map((c) => (
+                      <SelectItem key={c.code} value={c.code}>
+                        {c.code} · {c.label}
+                      </SelectItem>
+                    ))}
+                  </SelectContent>
+                </Select>
+              </div>
+              {fxSchemaMissing ? (
+                <p className="text-[11px] text-warning sm:col-span-2">
+                  Negara dan mata uang baru bisa dipilih setelah Migrasi 10
+                  dijalankan di SQL Editor Supabase.
+                </p>
+              ) : (
+                editing &&
+                currencyOf(editing) !== vCurrency &&
+                (priceCountByVendor.get(editing.id) ?? 0) > 0 && (
+                  <p className="text-[11px] text-warning sm:col-span-2">
+                    Harga lama dalam {currencyOf(editing)} tetap tersimpan, tetapi
+                    tidak dipakai di penawaran baru. Isi ulang harganya dalam{' '}
+                    {vCurrency}.
+                  </p>
+                )
+              )}
+            </div>
+            <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
+              <div className="space-y-1.5">
                 <Label htmlFor="v-phone">Telepon</Label>
                 <Input
                   id="v-phone"
@@ -585,10 +715,11 @@ export default function VendorsPage() {
               <DialogHeader>
                 <DialogTitle>{detailVendor.name}</DialogTitle>
                 <DialogDescription>
-                  {[detailVendor.city, detailVendor.phone]
+                  {[formatVendorPlace(detailVendor), detailVendor.phone]
                     .filter(Boolean)
                     .join(' · ') || 'Pemasok'}{' '}
                   · Termin {detailVendor.payment_term}
+                  {priceIsForeign && ` · Harga dalam ${priceCurrency}`}
                 </DialogDescription>
               </DialogHeader>
 
@@ -639,22 +770,16 @@ export default function VendorsPage() {
                                 </div>
                                 {vp.history.length > 0 && (
                                   <p className="mt-0.5 text-[11px] text-muted-foreground">
-                                    Riwayat:{' '}
-                                    {vp.history
-                                      .map(
-                                        (h) =>
-                                          `${formatIDR(h.unit_price)} (${formatDateShortID(h.effective_date)})`,
-                                      )
-                                      .join(' → ')}
+                                    Riwayat: {historyText(vp.history)}
                                   </p>
                                 )}
                               </TableCell>
                               <TableCell className="text-right font-semibold tabular-nums">
-                                {formatIDR(vp.unit_price)}/
-                                {item?.unit ?? 'unit'}
+                                {unitPriceText(vp)}/{item?.unit ?? 'unit'}
+                                <RateNote vp={vp} />
                               </TableCell>
                               <TableCell className="text-right tabular-nums">
-                                {formatIDR(vp.shipping)}
+                                {shippingText(vp)}
                               </TableCell>
                               <TableCell className="text-right tabular-nums">
                                 {vp.lead_days} hari
@@ -688,26 +813,21 @@ export default function VendorsPage() {
                             <span className="font-semibold">
                               {item?.name ?? 'Barang'}
                             </span>
-                            <span className="font-bold tabular-nums">
-                              {formatIDR(vp.unit_price)}
-                            </span>
+                            <div className="shrink-0 text-right font-bold tabular-nums">
+                              {unitPriceText(vp)}
+                              <RateNote vp={vp} />
+                            </div>
                           </div>
                           <div className="flex justify-between text-xs text-muted-foreground">
                             <span>
-                              Ongkir {formatIDR(vp.shipping)} · {vp.lead_days}{' '}
+                              Ongkir {shippingText(vp)} · {vp.lead_days}{' '}
                               hr
                             </span>
                             <span>{formatDateShortID(vp.effective_date)}</span>
                           </div>
                           {vp.history.length > 0 && (
                             <p className="text-[11px] text-muted-foreground">
-                              Riwayat:{' '}
-                              {vp.history
-                                .map(
-                                  (h) =>
-                                    `${formatIDR(h.unit_price)} (${formatDateShortID(h.effective_date)})`,
-                                )
-                                .join(' → ')}
+                              Riwayat: {historyText(vp.history)}
                             </p>
                           )}
                           <Button
@@ -774,10 +894,12 @@ export default function VendorsPage() {
             </div>
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
-                <Label htmlFor="vp-price">Harga per satuan (Rp)</Label>
+                <Label htmlFor="vp-price">
+                  Harga per satuan ({currencyLabel(priceCurrency)})
+                </Label>
                 <div className="relative">
                   <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs font-medium text-muted-foreground">
-                    Rp
+                    {currencyLabel(priceCurrency)}
                   </span>
                   <Input
                     id="vp-price"
@@ -785,19 +907,21 @@ export default function VendorsPage() {
                     inputMode="decimal"
                     value={vpPriceRaw}
                     onChange={(e) => {
-                      setVpPriceRaw(formatNominalDraft(e.target.value))
+                      setVpPriceRaw(moneyDraft(e.target.value, priceCurrency))
                       if (vpErr) setVpErr(null)
                     }}
                     placeholder="0"
-                    className="pl-9 tabular-nums"
+                    className={`tabular-nums ${priceIsForeign ? 'pl-12' : 'pl-9'}`}
                   />
                 </div>
               </div>
               <div className="space-y-1.5">
-                <Label htmlFor="vp-ship">Ongkir (Rp)</Label>
+                <Label htmlFor="vp-ship">
+                  Ongkir ({currencyLabel(priceCurrency)})
+                </Label>
                 <div className="relative">
                   <span className="pointer-events-none absolute left-3 top-1/2 -translate-y-1/2 text-xs font-medium text-muted-foreground">
-                    Rp
+                    {currencyLabel(priceCurrency)}
                   </span>
                   <Input
                     id="vp-ship"
@@ -805,15 +929,37 @@ export default function VendorsPage() {
                     inputMode="decimal"
                     value={vpShipRaw}
                     onChange={(e) => {
-                      setVpShipRaw(formatNominalDraft(e.target.value))
+                      setVpShipRaw(moneyDraft(e.target.value, priceCurrency))
                       if (vpErr) setVpErr(null)
                     }}
                     placeholder="0"
-                    className="pl-9 tabular-nums"
+                    className={`tabular-nums ${priceIsForeign ? 'pl-12' : 'pl-9'}`}
                   />
                 </div>
               </div>
             </div>
+            {priceIsForeign && (
+              <div className="space-y-1.5">
+                <Label htmlFor="vp-rate">Kurs (Rp per 1 {priceCurrency})</Label>
+                <Input
+                  id="vp-rate"
+                  type="text"
+                  inputMode="decimal"
+                  value={vpRateRaw}
+                  onChange={(e) => {
+                    setVpRateRaw(rateDraft(e.target.value, priceCurrency))
+                    if (vpErr) setVpErr(null)
+                  }}
+                  placeholder="mis. 16.250"
+                  className="tabular-nums"
+                />
+                <p className="text-[11px] text-muted-foreground">
+                  {vpPreview !== null
+                    ? `Setara ${formatIDR(vpPreview)} per satuan.`
+                    : 'Isi sendiri dari kurs bank Anda hari ini.'}
+                </p>
+              </div>
+            )}
             <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
               <div className="space-y-1.5">
                 <Label htmlFor="vp-days">Lama kirim (hari)</Label>
