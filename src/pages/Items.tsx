@@ -10,21 +10,29 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useFinanceData } from '@/context/FinanceDataContext'
-import { useProcurement } from '@/hooks/useProcurement'
+import { useProcurement, useReorderPlans } from '@/hooks/useProcurement'
 import type { ProcItem, StockMovement, StockOutReason } from '@/types'
 import {
+  fmtNet,
   formatDateShortID,
   formatIDR,
   formatNominalDraft,
   groupThousands,
+  monthEndISO,
+  monthStartISO,
   parseNominalInput,
   todayISO,
 } from '@/utils/format'
 import { parseQtyInput } from '@/utils/receipt'
 import {
+  calcItemProfit,
+  calcStockValue,
+  describeReorderPlan,
+  isItemLowStock,
+} from '@/utils/stock'
+import {
   STOCK_OUT_REASONS,
   canVoidStockMovement,
-  isItemLowStock,
   parseNonNegativeQtyInput,
   validateStockOpnameInput,
   validateStockOutInput,
@@ -85,6 +93,12 @@ function ledgerTypeLabel(refType: string): string {
   switch (refType) {
     case 'opening':
       return 'Stok awal'
+    case 'cost_opening':
+      return 'Nilai awal'
+    case 'receipt':
+      return 'Nota'
+    case 'receipt_void':
+      return 'Batal nota'
     case 'grn':
       return 'Penerimaan'
     case 'grn_void':
@@ -102,13 +116,44 @@ function ledgerTypeLabel(refType: string): string {
   }
 }
 
+type ProfitPeriod = 'month' | 'year' | 'all'
+
+function profitRange(period: ProfitPeriod): [string, string] {
+  const year = Number(todayISO().slice(0, 4))
+  const month = Number(todayISO().slice(5, 7)) - 1
+  if (period === 'month') return [monthStartISO(year, month), monthEndISO(year, month)]
+  if (period === 'year') return [`${year}-01-01`, `${year}-12-31`]
+  return ['0000-01-01', '9999-12-31']
+}
+
+function EstimateBadge() {
+  return (
+    <Badge
+      variant="outline"
+      className="text-[11px] font-normal text-muted-foreground"
+      title="Memakai harga acuan, bukan harga beli sebenarnya"
+    >
+      perkiraan
+    </Badge>
+  )
+}
+
 export default function ItemsPage() {
   const navigate = useNavigate()
-  const { activeWorkspace, isBusiness, activeCategories } = useFinanceData()
+  const {
+    activeWorkspace,
+    isBusiness,
+    activeCategories,
+    receipts,
+    receiptStockNotice,
+  } = useFinanceData()
   const {
     items,
     stockLedger,
     stockMovements,
+    vendorPrices,
+    pos,
+    grns,
     stockSchemaMissing,
     loading,
     error,
@@ -123,6 +168,34 @@ export default function ItemsPage() {
   } = useProcurement(activeWorkspace?.id, isBusiness)
 
   const [showArchived, setShowArchived] = useState(false)
+  const [profitPeriod, setProfitPeriod] = useState<ProfitPeriod>('month')
+  // Sebelum Migrasi 11 belum ada harga rata-rata, jadi nilai dan laba disembunyikan
+  const hasCost = !receiptStockNotice
+
+  const reorderPlans = useReorderPlans({
+    items,
+    receipts,
+    stockMovements,
+    pos,
+    grns,
+    vendorPrices,
+  })
+  const stockTotal = useMemo(
+    () => ({
+      value: items.reduce((sum, it) => sum + calcStockValue(it), 0),
+      estimated: items.filter((it) => it.stock > 0 && it.avg_cost_is_estimate).length,
+    }),
+    [items],
+  )
+  const profitRows = useMemo(() => {
+    const names = new Map(items.map((it) => [it.id, it]))
+    return calcItemProfit(receipts, ...profitRange(profitPeriod)).map((r) => ({
+      ...r,
+      name: names.get(r.itemId)?.name ?? 'Barang',
+      unit: names.get(r.itemId)?.unit ?? '',
+    }))
+  }, [receipts, items, profitPeriod])
+  const profitTotal = profitRows.reduce((sum, r) => sum + r.profit, 0)
 
   // Modal Tambah / Ubah Barang
   const [formOpen, setFormOpen] = useState(false)
@@ -578,6 +651,33 @@ export default function ItemsPage() {
         </div>
       )}
 
+      {!hasCost && (
+        <div className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-muted px-3.5 py-2.5 text-xs text-warning">
+          <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+          <span>
+            Nilai stok dan laba kotor belum bisa ditampilkan. Jalankan Migrasi
+            11 (<code>20261218_11_stock_value.sql</code>) di SQL Editor
+            Supabase, lalu muat ulang halaman.
+          </span>
+        </div>
+      )}
+
+      {hasCost && (
+        <FadeIn>
+          <Card className="p-4">
+            <p className="text-xs text-muted-foreground">Total nilai gudang</p>
+            <p className="mt-0.5 text-[22px] font-bold leading-tight tabular-nums">
+              {formatIDR(stockTotal.value)}
+            </p>
+            <p className="mt-1 text-xs text-muted-foreground">
+              Stok x harga rata-rata beli, termasuk ongkir.
+              {stockTotal.estimated > 0 &&
+                ` ${stockTotal.estimated} barang masih memakai perkiraan dari harga acuan.`}
+            </p>
+          </Card>
+        </FadeIn>
+      )}
+
       <FadeIn>
         <Card className="overflow-hidden">
           <CardHeader className="border-b border-border py-3.5">
@@ -604,13 +704,17 @@ export default function ItemsPage() {
                         <TableHead>Kategori</TableHead>
                         <TableHead className="text-right">Harga acuan</TableHead>
                         <TableHead className="text-right">Stok</TableHead>
+                        {hasCost && (
+                          <TableHead className="text-right">Nilai stok</TableHead>
+                        )}
                         <TableHead className="text-right">Aksi</TableHead>
                       </TableRow>
                     </TableHeader>
                     <TableBody>
                       {visibleItems.map((it) => {
                         const archived = Boolean(it.archived_at)
-                        const lowStock = isItemLowStock(it)
+                        const plan = reorderPlans.get(it.id)
+                        const lowStock = isItemLowStock(it, plan)
                         return (
                           <TableRow
                             key={it.id}
@@ -625,6 +729,11 @@ export default function ItemsPage() {
                                   </Badge>
                                 )}
                               </div>
+                              {plan && plan.source !== 'off' && !archived && (
+                                <p className="mt-0.5 max-w-sm text-[11px] font-normal text-muted-foreground">
+                                  {describeReorderPlan(plan, it.unit)}
+                                </p>
+                              )}
                             </TableCell>
                             <TableCell className="text-muted-foreground">
                               {it.category_name}
@@ -636,12 +745,25 @@ export default function ItemsPage() {
                               <div>
                                 {it.stock} {it.unit}
                               </div>
-                              {Number(it.min_stock ?? 0) > 0 && (
-                                <div className="text-[11px] font-normal text-muted-foreground">
-                                  Min: {it.min_stock} {it.unit}
+                              {plan && plan.point > 0 && (
+                                <div className="whitespace-nowrap text-[11px] font-normal text-muted-foreground">
+                                  Pesan ulang di: {plan.point} {it.unit}
                                 </div>
                               )}
                             </TableCell>
+                            {hasCost && (
+                              <TableCell className="text-right tabular-nums">
+                                <div className="font-semibold">
+                                  {formatIDR(calcStockValue(it))}
+                                </div>
+                                {it.avg_cost != null && (
+                                  <div className="whitespace-nowrap text-[11px] text-muted-foreground">
+                                    {formatIDR(it.avg_cost)}/{it.unit}
+                                  </div>
+                                )}
+                                {it.avg_cost_is_estimate && <EstimateBadge />}
+                              </TableCell>
+                            )}
                             <TableCell className="text-right">
                               <div className="flex flex-wrap justify-end gap-1.5">
                                 {lowStock && (
@@ -692,7 +814,8 @@ export default function ItemsPage() {
                 <div className="divide-y divide-border md:hidden">
                   {visibleItems.map((it) => {
                     const archived = Boolean(it.archived_at)
-                    const lowStock = isItemLowStock(it)
+                    const plan = reorderPlans.get(it.id)
+                        const lowStock = isItemLowStock(it, plan)
                     return (
                       <div
                         key={it.id}
@@ -711,9 +834,9 @@ export default function ItemsPage() {
                             <span className="font-bold tabular-nums">
                               {it.stock} {it.unit}
                             </span>
-                            {Number(it.min_stock ?? 0) > 0 && (
+                            {plan && plan.point > 0 && (
                               <p className="text-[11px] text-muted-foreground tabular-nums">
-                                Min: {it.min_stock} {it.unit}
+                                Pesan ulang di: {plan.point} {it.unit}
                               </p>
                             )}
                           </div>
@@ -722,6 +845,24 @@ export default function ItemsPage() {
                           <span>{it.category_name}</span>
                           <span>Acuan: {formatIDR(it.ref_price)}</span>
                         </div>
+                        {hasCost && (
+                          <div className="flex flex-wrap items-center justify-between gap-2 text-xs">
+                            <span className="text-muted-foreground">
+                              Nilai stok
+                              {it.avg_cost != null &&
+                                ` (${formatIDR(it.avg_cost)}/${it.unit})`}
+                            </span>
+                            <span className="flex items-center gap-1.5 font-semibold tabular-nums">
+                              {it.avg_cost_is_estimate && <EstimateBadge />}
+                              {formatIDR(calcStockValue(it))}
+                            </span>
+                          </div>
+                        )}
+                        {plan && plan.source !== 'off' && !archived && (
+                          <p className="text-[11px] text-muted-foreground">
+                            {describeReorderPlan(plan, it.unit)}
+                          </p>
+                        )}
                         <div className="flex flex-wrap gap-2">
                           {lowStock && (
                             <Button
@@ -769,6 +910,75 @@ export default function ItemsPage() {
           </CardContent>
         </Card>
       </FadeIn>
+
+      {hasCost && (
+        <FadeIn>
+          <Card className="overflow-hidden">
+            <CardHeader className="flex-row flex-wrap items-center justify-between gap-2 space-y-0 border-b border-border py-3.5">
+              <CardTitle className="text-base font-semibold">
+                Laba kotor per barang
+              </CardTitle>
+              <Select
+                value={profitPeriod}
+                onValueChange={(v) => setProfitPeriod(v as ProfitPeriod)}
+              >
+                <SelectTrigger className="w-36" aria-label="Periode laba kotor">
+                  <SelectValue />
+                </SelectTrigger>
+                <SelectContent>
+                  <SelectItem value="month">Bulan ini</SelectItem>
+                  <SelectItem value="year">Tahun ini</SelectItem>
+                  <SelectItem value="all">Semua</SelectItem>
+                </SelectContent>
+              </Select>
+            </CardHeader>
+            <CardContent className="p-0">
+              {profitRows.length === 0 ? (
+                <p className="px-4 py-8 text-center text-sm text-muted-foreground">
+                  Belum ada Nota yang memilih Barang pada periode ini.
+                </p>
+              ) : (
+                <div className="divide-y divide-border">
+                  {profitRows.map((r) => (
+                    <div
+                      key={r.itemId}
+                      className="flex items-start justify-between gap-3 px-4 py-3"
+                    >
+                      <div className="min-w-0">
+                        <p className="font-semibold leading-snug">{r.name}</p>
+                        <p className="mt-0.5 text-xs text-muted-foreground tabular-nums">
+                          Terjual {r.qty} {r.unit} · Jual {formatIDR(r.revenue)} ·
+                          Harga beli {formatIDR(r.cost)}
+                        </p>
+                      </div>
+                      <div className="flex shrink-0 flex-col items-end gap-1">
+                        <span
+                          className={`font-semibold tabular-nums ${
+                            r.profit < 0
+                              ? 'text-expense-foreground'
+                              : 'text-income-foreground'
+                          }`}
+                        >
+                          {fmtNet(r.profit)}
+                        </span>
+                        {r.isEstimate && <EstimateBadge />}
+                      </div>
+                    </div>
+                  ))}
+                  <div className="flex items-center justify-between gap-3 bg-muted/40 px-4 py-3 text-sm font-semibold">
+                    <span>Total</span>
+                    <span className="tabular-nums">{fmtNet(profitTotal)}</span>
+                  </div>
+                </div>
+              )}
+              <p className="border-t border-border px-4 py-2.5 text-xs text-muted-foreground">
+                Dari Nota aktif, lunas maupun belum. Setelah diskon, tanpa PPN.
+                Hanya laporan, tidak menambah transaksi.
+              </p>
+            </CardContent>
+          </Card>
+        </FadeIn>
+      )}
 
       {/* Dialog Tambah / Ubah Barang */}
       <Dialog open={formOpen} onOpenChange={setFormOpen}>
@@ -865,7 +1075,7 @@ export default function ItemsPage() {
               </div>
             </div>
             <div className="space-y-1.5">
-              <Label htmlFor="b-min-stock">Stok minimum (0 = tidak dipantau)</Label>
+              <Label htmlFor="b-min-stock">Stok minimum / pengaman (0 = tidak dipantau)</Label>
               <Input
                 id="b-min-stock"
                 type="text"
@@ -996,6 +1206,15 @@ export default function ItemsPage() {
                 </SelectContent>
               </Select>
             </div>
+            {outReason === 'sale' && (
+              <div className="flex items-start gap-2 rounded-lg border border-warning/40 bg-warning-muted px-3 py-2 text-xs text-warning">
+                <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
+                <span>
+                  Sudah dibuatkan Nota yang memilih Barang ini? Jangan dicatat
+                  lagi di sini, karena stoknya sudah dipotong oleh Nota.
+                </span>
+              </div>
+            )}
             <div className="space-y-1.5">
               <Label htmlFor="out-note">Catatan (opsional)</Label>
               <Input
@@ -1176,10 +1395,10 @@ export default function ItemsPage() {
               {stockFocusItem
                 ? `Stok saat ini: ${stockFocusItem.stock} ${stockFocusItem.unit}${
                     Number(stockFocusItem.min_stock ?? 0) > 0
-                      ? ` · Minimum: ${stockFocusItem.min_stock} ${stockFocusItem.unit}`
+                      ? ` · Stok minimum: ${stockFocusItem.min_stock} ${stockFocusItem.unit}`
                       : ''
                   }`
-                : 'Semua mutasi stok awal, penerimaan, barang keluar, opname, dan pembatalan.'}
+                : 'Semua mutasi stok awal, penerimaan, Nota, barang keluar, opname, dan pembatalan.'}
             </DialogDescription>
           </DialogHeader>
           {stockFocusItem && !stockFocusItem.archived_at && !stockSchemaMissing && (

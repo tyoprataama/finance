@@ -24,6 +24,7 @@ import type {
   QuoteInput,
   Receipt,
   ReceiptInput,
+  ReceiptItem,
   StockLedgerEntry,
   StockMovement,
   StockOpnameInput,
@@ -46,6 +47,12 @@ import type {
 } from '@/types'
 import { shiftDateISO, todayISO } from '@/utils/format'
 import { calculateReceiptTotals, nextDemoReceiptNumber } from '@/utils/receipt'
+import {
+  calcUnitCost,
+  checkReceiptStock,
+  replayAvgCost,
+  sumLinkedQty,
+} from '@/utils/stock'
 import {
   DEFAULT_COUNTRY,
   buildPriceFields,
@@ -395,7 +402,8 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
     unit: string,
     qty: number,
     unit_price: number,
-  ) => ({
+    item_id: string | null = null,
+  ): ReceiptItem => ({
     id: `${receipt_id}-i${idx + 1}`,
     receipt_id,
     position: idx,
@@ -403,6 +411,7 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
     unit,
     qty,
     unit_price,
+    item_id,
   })
 
   const dInvPaid = monthDate(ref, 0, 3)
@@ -419,6 +428,48 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
     return num
   }
 
+  // Penjualan 2 bulan ke belakang, supaya pemakaian harian punya catatan lebih dari 30 hari
+  const pastSales = [
+    {
+      id: 'rec-past-1',
+      date: monthDate(ref, 2, 10),
+      customer: 'Gapoktan Makmur Ngasem',
+      method: 'cash' as const,
+      discount: 0,
+      items: [
+        mkReceiptItem('rec-past-1', 0, 'Pupuk Urea 50 kg', 'sak', 10, 315000, 'BRG-01'),
+        mkReceiptItem('rec-past-1', 1, 'Pestisida Organik 1 L', 'botol', 6, 130000, 'BRG-04'),
+      ],
+    },
+    {
+      id: 'rec-past-2',
+      date: monthDate(ref, 1, 6),
+      customer: 'Kios Tani Sumber Rejeki Blitar',
+      method: 'qris' as const,
+      discount: 0,
+      items: [
+        mkReceiptItem('rec-past-2', 0, 'Pupuk NPK Phonska 50 kg', 'sak', 8, 360000, 'BRG-02'),
+        mkReceiptItem('rec-past-2', 1, 'Bibit Padi Inpari 32 (5 kg)', 'pack', 10, 85000, 'BRG-03'),
+      ],
+    },
+    {
+      id: 'rec-past-3',
+      date: monthDate(ref, 1, 20),
+      customer: 'Pak Hendra (Ngasem, Kediri)',
+      method: 'transfer' as const,
+      discount: 50000,
+      items: [
+        mkReceiptItem('rec-past-3', 0, 'Pupuk Urea 50 kg', 'sak', 8, 315000, 'BRG-01'),
+        mkReceiptItem('rec-past-3', 1, 'Sprayer Elektrik 16 L', 'unit', 2, 650000, 'BRG-05'),
+        mkReceiptItem('rec-past-3', 2, 'Ongkos kirim Ngasem', 'kali', 1, 50000),
+      ],
+    },
+  ].map((sale) => ({
+    ...sale,
+    number: nextSeedRecNo(sale.date, 'receipt'),
+    total: calculateReceiptTotals(sale.items, sale.discount, 0, 'receipt').total,
+  }))
+
   const invPaidNo = nextSeedRecNo(dInvPaid, 'invoice')
   const invUnpaidNo = nextSeedRecNo(dInvUnpaid, 'invoice')
   const qrisPaidNo = nextSeedRecNo(dQrisPaid, 'receipt')
@@ -430,14 +481,14 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
     mkReceiptItem('rec-inv-paid', 0, 'Beras Medium Hasil Panen (50 kg)', 'karung', 7, 600000),
   ]
   const qrisPaidItems = [
-    mkReceiptItem('rec-qris-paid', 0, 'Pupuk NPK Phonska 50 kg', 'sak', 3, 340000),
+    mkReceiptItem('rec-qris-paid', 0, 'Pupuk NPK Phonska 50 kg', 'sak', 3, 360000, 'BRG-02'),
   ]
   const cashChangeItems = [
-    mkReceiptItem('rec-cash-change', 0, 'Bibit Padi Inpari 32 (5 kg)', 'pack', 8, 75000),
-    mkReceiptItem('rec-cash-change', 1, 'Pestisida Organik 1 L', 'botol', 3, 120000),
+    mkReceiptItem('rec-cash-change', 0, 'Bibit Padi Inpari 32 (5 kg)', 'pack', 8, 85000, 'BRG-03'),
+    mkReceiptItem('rec-cash-change', 1, 'Pestisida Organik 1 L', 'botol', 3, 130000, 'BRG-04'),
   ]
   const voidedRecItems = [
-    mkReceiptItem('rec-voided', 0, 'Pestisida Organik 1 L', 'botol', 4, 115000),
+    mkReceiptItem('rec-voided', 0, 'Pestisida Organik 1 L', 'botol', 4, 130000, 'BRG-04'),
   ]
 
   const invPaidTotal = calculateReceiptTotals(invPaidItems, 0, 0, 'invoice').total
@@ -470,8 +521,8 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
       created_at: `${dInvUnpaid}T09:00:00.000Z`,
       updated_at: `${dInvUnpaid}T09:00:00.000Z`,
       items: [
-        mkReceiptItem('rec-inv-unpaid', 0, 'Sprayer Elektrik 16 L', 'unit', 2, 540000),
-        mkReceiptItem('rec-inv-unpaid', 1, 'Cangkul Baja Gagang Kayu', 'unit', 10, 85000),
+        mkReceiptItem('rec-inv-unpaid', 0, 'Sprayer Elektrik 16 L', 'unit', 2, 650000, 'BRG-05'),
+        mkReceiptItem('rec-inv-unpaid', 1, 'Cangkul Baja Gagang Kayu', 'unit', 3, 110000, 'BRG-06'),
       ],
     },
     {
@@ -486,7 +537,7 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
       status: 'paid',
       discount: 0,
       tax_rate: 0,
-      cash_received: 500000,
+      cash_received: 550000,
       due_date: null,
       customer_address: null,
       customer_tax_id: null,
@@ -511,7 +562,7 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
       status: 'paid',
       discount: 0,
       tax_rate: 0,
-      cash_received: 1000000,
+      cash_received: 1100000,
       due_date: null,
       customer_address: null,
       customer_tax_id: null,
@@ -548,7 +599,7 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
       created_at: `${dStrukUnpaid}T10:00:00.000Z`,
       updated_at: `${dStrukUnpaid}T10:00:00.000Z`,
       items: [
-        mkReceiptItem('rec-struk-unpaid', 0, 'Cangkul Baja Gagang Kayu', 'unit', 5, 85000),
+        mkReceiptItem('rec-struk-unpaid', 0, 'Cangkul Baja Gagang Kayu', 'unit', 5, 110000, 'BRG-06'),
       ],
     },
     {
@@ -601,6 +652,33 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
       updated_at: `${dInvPaid}T10:00:00.000Z`,
       items: invPaidItems,
     },
+    ...pastSales.map(
+      (sale): Receipt => ({
+        id: sale.id,
+        workspace_id: DEMO_BUSINESS_WS_ID,
+        user_id: 'demo-user',
+        doc_type: 'receipt',
+        number: sale.number,
+        date: sale.date,
+        customer_name: sale.customer,
+        payment_method: sale.method,
+        status: 'paid',
+        discount: sale.discount,
+        tax_rate: 0,
+        cash_received: null,
+        due_date: null,
+        customer_address: null,
+        customer_tax_id: null,
+        note: null,
+        transaction_id: `btx-${sale.id}`,
+        paid_at: `${sale.date}T10:00:00.000Z`,
+        voided_at: null,
+        void_reason: null,
+        created_at: `${sale.date}T10:00:00.000Z`,
+        updated_at: `${sale.date}T10:00:00.000Z`,
+        items: sale.items,
+      }),
+    ),
   ]
 
   // ---------- Vendor (4 lokal aktif + 1 arsip + 1 luar negeri) ----------
@@ -714,7 +792,7 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
       unit: 'sak',
       ref_price: 340000,
       stock: 0,
-      min_stock: 12,
+      min_stock: 10,
       archived_at: null,
       created_at: baseTs,
       updated_at: curTs,
@@ -1605,7 +1683,7 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
   const stockLedger: StockLedgerEntry[] = []
   const stockMovements: StockMovement[] = []
   const runningStock = new Map<string, number>(items.map((it) => [it.id, 0]))
-  const ledgerBaseMs = new Date(`${monthDate(ref, 1, 1)}T08:00:00.000Z`).getTime()
+  const ledgerBaseMs = new Date(`${monthDate(ref, 3, 1)}T08:00:00.000Z`).getTime()
   let stockSeq = 1
   let outSeq = 1
   let opnSeq = 1
@@ -1619,6 +1697,7 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
     ref_type: string,
     ref_code: string,
     note: string,
+    cost?: Pick<StockLedgerEntry, 'unit_cost' | 'cost_is_estimate'>,
   ) => {
     const before = runningStock.get(itemId) ?? 0
     const after = Math.round((before + delta) * 100) / 100
@@ -1636,7 +1715,16 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
       ref_code,
       note,
       created_at: nextStockTs(),
+      ...cost,
     })
+    const item = itemMap.get(itemId)!
+    Object.assign(
+      item,
+      replayAvgCost(
+        stockLedger.filter((l) => l.item_id === itemId),
+        item.ref_price,
+      ),
+    )
     return { before, after }
   }
 
@@ -1731,41 +1819,84 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
     })
   }
 
-  const dOpening = monthDate(ref, 1, 1)
+  const recordGrn = (grnId: string, label: string) => {
+    const grn = grns.find((g) => g.id === grnId)!
+    const po = pos.find((p) => p.id === grn.po_id)!
+    recordLedger(po.item_id, grn.date, grn.qty_received, 'grn', grn.number, `${label} ${po.number}`, {
+      unit_cost: calcUnitCost(calcOrderTotal(po.qty_ordered, po).totalIDR, po.qty_ordered),
+    })
+  }
+
+  const recordReceipt = (receiptId: string) => {
+    const r = receipts.find((x) => x.id === receiptId)!
+    for (const line of r.items) {
+      if (!line.item_id) continue
+      const item = itemMap.get(line.item_id)!
+      line.unit_cost = item.avg_cost
+      line.cost_is_estimate = item.avg_cost_is_estimate
+      recordLedger(item.id, r.date, -line.qty, 'receipt', r.number, `Nota ${r.number} (${r.customer_name})`)
+      if (r.voided_at) {
+        recordLedger(item.id, r.date, line.qty, 'receipt_void', r.number, `Batal ${r.number}: ${r.void_reason}`, {
+          unit_cost: line.unit_cost,
+          cost_is_estimate: line.cost_is_estimate,
+        })
+      }
+    }
+  }
+
+  const dOpening = monthDate(ref, 3, 1)
   const dOpsStock = monthDate(ref, 0, 9)
   const dOpname = monthDate(ref, 0, 10)
 
-  // 1) Stok awal semua barang
-  recordLedger('BRG-01', dOpening, 10, 'opening', 'STOK-AWAL', 'Stok awal gudang Kediri')
-  recordLedger('BRG-02', dOpening, 8, 'opening', 'STOK-AWAL', 'Stok awal gudang Kediri')
-  recordLedger('BRG-03', dOpening, 20, 'opening', 'STOK-AWAL', 'Stok awal gudang Kediri')
-  recordLedger('BRG-04', dOpening, 6, 'opening', 'STOK-AWAL', 'Stok awal gudang Kediri')
-  recordLedger('BRG-05', dOpening, 1, 'opening', 'STOK-AWAL', 'Stok awal gudang Kediri')
-  recordLedger('BRG-06', dOpening, 6, 'opening', 'STOK-AWAL', 'Stok awal gudang Kediri')
-  recordLedger('BRG-07', dOpening, 4, 'opening', 'STOK-AWAL', 'Stok awal barang lama')
+  // Dicatat urut waktu karena harga rata-rata dihitung dari urutan pencatatan.
+  // 1) Stok awal semua barang (nilainya perkiraan dari harga acuan)
+  for (const [itemId, qty] of [
+    ['BRG-01', 28],
+    ['BRG-02', 19],
+    ['BRG-03', 38],
+    ['BRG-04', 15],
+    ['BRG-05', 5],
+    ['BRG-06', 11],
+    ['BRG-07', 4],
+  ] as const) {
+    recordLedger(itemId, dOpening, qty, 'opening', 'STOK-AWAL', 'Stok awal gudang Kediri', {
+      unit_cost: itemMap.get(itemId)!.ref_price,
+      cost_is_estimate: true,
+    })
+  }
 
-  // 2) Penerimaan (GRN) aktif
-  recordLedger('BRG-02', dGrn3, 6, 'grn', `GRN-${yyyy}-001`, `Penerimaan sebagian PO-${yyyy}-003`)
-  recordLedger('BRG-03', dGrn4, 10, 'grn', `GRN-${yyyy}-002`, `Penerimaan PO-${yyyy}-004`)
-  recordLedger('BRG-04', dGrn5, 8, 'grn', `GRN-${yyyy}-003`, `Penerimaan PO-${yyyy}-005`)
-  recordLedger('BRG-05', dGrn6, 4, 'grn', `GRN-${yyyy}-004`, `Penerimaan PO-${yyyy}-006`)
-  recordLedger('BRG-05', dGrn8, 10, 'grn', `GRN-${yyyy}-006`, `Penerimaan PO-${yyyy}-008`)
-  recordLedger('BRG-01', dGrn7, 9, 'grn', `GRN-${yyyy}-005`, `Penerimaan sebagian PO-${yyyy}-007`)
+  // 2) Penjualan bulan-bulan lalu
+  recordReceipt('rec-past-1')
+  recordReceipt('rec-past-2')
+  recordOut('BRG-07', monthDate(ref, 1, 18), 4, 'sale', 'Habiskan stok model lama sebelum arsip')
+  recordReceipt('rec-past-3')
 
-  // 3) Barang keluar & pembatalan (tidak menghapus riwayat)
+  // 3) Bulan berjalan: penerimaan PO dan Nota
+  recordGrn('GRN-DEMO-01', 'Penerimaan sebagian')
+  recordGrn('GRN-DEMO-02', 'Penerimaan')
+  recordReceipt('rec-qris-paid')
+  recordGrn('GRN-DEMO-03', 'Penerimaan')
+  recordGrn('GRN-DEMO-04', 'Penerimaan')
+  recordReceipt('rec-struk-unpaid')
+  recordGrn('GRN-DEMO-06', 'Penerimaan')
+  recordGrn('GRN-DEMO-05', 'Penerimaan sebagian')
+  recordReceipt('rec-cash-change')
+
+  // 4) Barang keluar & pembatalan (tidak menghapus riwayat)
   recordOut('BRG-01', dOpsStock, 4, 'usage', 'Pemupukan demplot Kec. Ngasem Kediri')
-  recordOut('BRG-02', dOpsStock, 5, 'sale', 'Penjualan langsung petani Pare')
+  recordOut('BRG-02', dOpsStock, 5, 'usage', 'Pemupukan demplot petani Pare')
   recordOut('BRG-03', dOpsStock, 8, 'usage', 'Sebar benih blok sawah Kras Kediri')
   recordOut('BRG-03', dOpsStock, 3, 'sale', 'Keluar salah catat barang', 'Salah pilih jenis benih')
   recordOut('BRG-04', dOpsStock, 5, 'usage', 'Penyemprotan hama wereng Area Blitar')
-  recordOut('BRG-05', dOpsStock, 10, 'sale', 'Penjualan sprayer ke Gapoktan Ngasem')
+  recordOut('BRG-05', dOpsStock, 10, 'usage', 'Dipakai tim semprot Gapoktan Ngasem')
   recordOut('BRG-05', dOpsStock, 2, 'damaged', 'Pompa bocor saat pemakaian lapangan')
-  recordOut('BRG-07', monthDate(ref, 1, 18), 4, 'sale', 'Habiskan stok model lama sebelum arsip')
+  recordReceipt('rec-voided')
 
-  // 4) Stok opname (selisih negatif & selisih positif)
+  // 5) Stok opname (selisih negatif & selisih positif), lalu invoice terakhir
   recordOpname('BRG-01', dOpname, 14, '1 sak tercecer saat muat truk Kediri')
   recordOpname('BRG-04', dOpname, 8, '1 botol kemasan bocor di rak gudang')
   recordOpname('BRG-06', dOpname, 8, 'Temuan 2 unit stok cadangan di gudang selatan')
+  recordReceipt('rec-inv-unpaid')
 
   // Sinkronkan stok akhir tiap barang ke ProcItem
   for (const it of items) {
@@ -1852,6 +1983,23 @@ function buildDemoDataset(referenceDateISO: string = todayISO()): DemoDataset {
   const curPanenDate = monthDate(ref, 0, 11)
 
   businessTx.push(
+    ...pastSales.map(
+      (sale): Transaction => ({
+        id: `btx-${sale.id}`,
+        user_id: 'demo-user',
+        workspace_id: DEMO_BUSINESS_WS_ID,
+        category_id: 'b-sarana',
+        type: 'income',
+        amount: sale.total,
+        note: `Struk ${sale.number} (${sale.customer})`,
+        date: sale.date,
+        counterparty: sale.customer,
+        payment_method: sale.method,
+        voided_at: null,
+        void_reason: null,
+        created_at: `${sale.date}T10:00:00.000Z`,
+      }),
+    ),
     {
       id: 'btx-cur-panen',
       user_id: 'demo-user',
@@ -2046,6 +2194,63 @@ const listeners = new Set<Listener>()
 
 function emit(): void {
   listeners.forEach((l) => l())
+}
+
+/** Sama dengan trigger Migrasi 11: riwayat stok bertambah, harga rata-rata barang dihitung ulang. */
+function withAvgCost(state: DemoProcurementState, itemId: string): DemoProcurementState {
+  const item = state.items.find((it) => it.id === itemId)
+  if (!item) return state
+  const entries = state.stockLedger.filter((l) => l.item_id === itemId)
+  const last = entries[entries.length - 1]
+  // Barang masuk pertama tanpa harga beli memakai harga acuan saat itu
+  if (last && last.delta > 0 && last.unit_cost == null && item.avg_cost == null) {
+    last.unit_cost = item.ref_price
+    last.cost_is_estimate = true
+  }
+  const cost = replayAvgCost(entries, item.ref_price)
+  return {
+    ...state,
+    items: state.items.map((it) => (it.id === itemId ? { ...it, ...cost } : it)),
+  }
+}
+
+/** Potong (atau kembalikan bila `voidReason` diisi) stok seluruh Barang pada satu nota. */
+function applyReceiptStock(r: Receipt, voidReason: string | null): void {
+  for (const [itemId, qty] of sumLinkedQty(r.items)) {
+    const item = procurement.items.find((it) => it.id === itemId)!
+    const line = r.items.find((it) => it.item_id === itemId)!
+    const before = Number(item.stock)
+    const delta = voidReason ? qty : -qty
+    const after = Math.round((before + delta) * 100) / 100
+    const nowIso = new Date().toISOString()
+    const entry: StockLedgerEntry = {
+      id: uid(),
+      workspace_id: r.workspace_id,
+      item_id: itemId,
+      date: voidReason ? todayISO() : r.date,
+      delta,
+      stock_before: before,
+      stock_after: after,
+      ref_type: voidReason ? 'receipt_void' : 'receipt',
+      ref_code: r.number,
+      note: voidReason
+        ? `Batal ${r.number}: ${voidReason}`
+        : `Nota ${r.number}${r.customer_name ? ` (${r.customer_name})` : ''}`,
+      created_at: nowIso,
+      unit_cost: voidReason ? (line.unit_cost ?? null) : null,
+      cost_is_estimate: voidReason ? Boolean(line.cost_is_estimate) : false,
+    }
+    procurement = withAvgCost(
+      {
+        ...procurement,
+        items: procurement.items.map((it) =>
+          it.id === itemId ? { ...it, stock: after, updated_at: nowIso } : it,
+        ),
+        stockLedger: [...procurement.stockLedger, entry],
+      },
+      itemId,
+    )
+  }
 }
 
 export function resetDemoStore(referenceDate?: string): void {
@@ -2345,11 +2550,17 @@ export function demoCreateReceipt(
     if (!Number.isFinite(unitPrice) || unitPrice <= 0) {
       throw new Error('Harga setiap item harus lebih dari 0.')
     }
+    const item = it.item_id
+      ? procurement.items.find((x) => x.id === it.item_id && x.workspace_id === workspaceId)
+      : undefined
     return {
       name,
-      unit: it.unit?.trim() || null,
+      unit: item?.unit ?? (it.unit?.trim() || null),
       qty: Math.round(qty * 100) / 100,
       unit_price: unitPrice,
+      item_id: it.item_id || null,
+      unit_cost: item?.avg_cost ?? null,
+      cost_is_estimate: Boolean(item?.avg_cost_is_estimate),
     }
   })
 
@@ -2387,6 +2598,9 @@ export function demoCreateReceipt(
     }
     cashReceived = rounded
   }
+
+  const stockError = checkReceiptStock(cleanItems, procurement.items)
+  if (stockError) throw new Error(stockError)
 
   const existingNumbers = receipts
     .filter((r) => r.workspace_id === workspaceId)
@@ -2444,13 +2658,11 @@ export function demoCreateReceipt(
       id: `${recId}-i${idx + 1}`,
       receipt_id: recId,
       position: idx,
-      name: it.name,
-      unit: it.unit,
-      qty: it.qty,
-      unit_price: it.unit_price,
+      ...it,
     })),
   }
   receipts = [created, ...receipts]
+  applyReceiptStock(created, null)
   emit()
   return recId
 }
@@ -2519,6 +2731,7 @@ export function demoVoidReceipt(receiptId: string, reason: string): void {
       ? { ...x, voided_at: nowIso, void_reason: clean, updated_at: nowIso }
       : x,
   )
+  applyReceiptStock(target, clean)
   // Aturan 6.10: batal nota ikut membatalkan transaksinya
   if (target.transaction_id) {
     transactions = transactions.map((t) =>
@@ -2805,11 +3018,14 @@ export function demoCreateItem(workspaceId: string, input: ProcItemInput): strin
         ]
       : procurement.stockLedger
 
-  procurement = {
-    ...procurement,
-    items: [created, ...procurement.items],
-    stockLedger: ledgerNext,
-  }
+  procurement = withAvgCost(
+    {
+      ...procurement,
+      items: [created, ...procurement.items],
+      stockLedger: ledgerNext,
+    },
+    id,
+  )
   emit()
   return id
 }
@@ -2943,6 +3159,7 @@ export function demoCreateStockOut(
     stockMovements: [mov, ...procurement.stockMovements],
     stockLedger: [...procurement.stockLedger, ledgerEntry],
   }
+  procurement = withAvgCost(procurement, item.id)
   emit()
   return movId
 }
@@ -3024,6 +3241,7 @@ export function demoCreateStockOpname(
     stockMovements: [mov, ...procurement.stockMovements],
     stockLedger: [...procurement.stockLedger, ledgerEntry],
   }
+  procurement = withAvgCost(procurement, item.id)
   emit()
   return movId
 }
@@ -3076,6 +3294,7 @@ export function demoVoidStockMovement(movementId: string, reason: string): void 
     ),
     stockLedger: [...procurement.stockLedger, ledgerEntry],
   }
+  procurement = withAvgCost(procurement, item.id)
   emit()
 }
 
@@ -3482,6 +3701,11 @@ export function demoCreateGrn(poId: string, input: GoodsReceiptInput): string {
           ref_code: number,
           note: `Penerimaan ${po.number}`,
           created_at: nowIso,
+          // Harga beli per satuan sudah termasuk ongkir, pada kurs PO
+          unit_cost: calcUnitCost(
+            calcOrderTotal(po.qty_ordered, po).totalIDR,
+            po.qty_ordered,
+          ),
         },
       ]
     }
@@ -3493,6 +3717,7 @@ export function demoCreateGrn(poId: string, input: GoodsReceiptInput): string {
     items: itemsNext,
     stockLedger: ledgerNext,
   }
+  procurement = withAvgCost(procurement, po.item_id)
   emit()
   return id
 }
@@ -3521,10 +3746,12 @@ export function demoVoidGrn(grnId: string, reason: string): void {
     )
     if (item) {
       const before = Number(item.stock)
-      const after = Math.max(
-        0,
-        Math.round((before - Number(grn.qty_received)) * 100) / 100,
-      )
+      const after = Math.round((before - Number(grn.qty_received)) * 100) / 100
+      if (after < 0) {
+        throw new Error(
+          `Penerimaan tidak dapat dibatalkan karena barangnya sudah terpakai (stok ${before} ${item.unit}, diterima ${grn.qty_received} ${item.unit})`,
+        )
+      }
       const delta = Math.round((after - before) * 100) / 100
       itemsNext = procurement.items.map((it) =>
         it.id === item.id ? { ...it, stock: after, updated_at: nowIso } : it,
@@ -3558,6 +3785,7 @@ export function demoVoidGrn(grnId: string, reason: string): void {
     items: itemsNext,
     stockLedger: ledgerNext,
   }
+  procurement = withAvgCost(procurement, po.item_id)
   emit()
 }
 

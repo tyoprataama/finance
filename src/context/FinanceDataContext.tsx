@@ -132,6 +132,8 @@ function useFinanceDataStore() {
 
     // Receipts & PO payment links
     receipts: rec.receipts,
+    receiptStockItems: rec.stockItems,
+    receiptStockNotice: rec.stockNotice,
     receiptsLoading: rec.loading,
     receiptsError: rec.error,
     reloadReceipts: rec.reload,

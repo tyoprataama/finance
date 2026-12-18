@@ -3,7 +3,7 @@ import { useNavigate } from 'react-router-dom'
 import { AlertTriangle, Loader2, SlidersHorizontal } from 'lucide-react'
 import { toast } from 'sonner'
 import { useFinanceData } from '@/context/FinanceDataContext'
-import { useProcurement } from '@/hooks/useProcurement'
+import { useProcurement, useReorderPlans } from '@/hooks/useProcurement'
 import {
   fmtNet,
   fmtOut,
@@ -13,7 +13,8 @@ import {
   parseNominalInput,
   todayISO,
 } from '@/utils/format'
-import { calcProcurementMetrics, getLowStockItems } from '@/utils/procurement'
+import { calcProcurementMetrics } from '@/utils/procurement'
+import { describeReorderPlan, getLowStockItems } from '@/utils/stock'
 import { formatFxDiff } from '@/utils/currency'
 import { ProcurementSummarySkeleton } from '@/components/PageSkeletons'
 import { ErrorState } from '@/components/ErrorState'
@@ -34,7 +35,7 @@ import {
 
 export default function ProcurementSummaryPage() {
   const navigate = useNavigate()
-  const { activeWorkspace, isBusiness } = useFinanceData()
+  const { activeWorkspace, isBusiness, receipts } = useFinanceData()
   const {
     vendors,
     items,
@@ -43,6 +44,8 @@ export default function ProcurementSummaryPage() {
     vendorInvoices,
     vendorPayments,
     budgets,
+    vendorPrices,
+    stockMovements,
     budgetSchemaMissing,
     loading,
     error,
@@ -99,7 +102,18 @@ export default function ProcurementSummaryPage() {
     [metrics.budgetRows],
   )
 
-  const lowStockItems = useMemo(() => getLowStockItems(items), [items])
+  const reorderPlans = useReorderPlans({
+    items,
+    receipts,
+    stockMovements,
+    pos,
+    grns,
+    vendorPrices,
+  })
+  const lowStockItems = useMemo(
+    () => getLowStockItems(items, reorderPlans),
+    [items, reorderPlans],
+  )
   const hasMonitoredItems = useMemo(
     () => items.some((it) => !it.archived_at && Number(it.min_stock ?? 0) > 0),
     [items],
@@ -394,7 +408,7 @@ export default function ProcurementSummaryPage() {
         </FadeIn>
       </div>
 
-      {/* Daftar Perlu Pesan Ulang (Stok Minimum) */}
+      {/* Daftar Perlu Pesan Ulang */}
       <FadeIn>
         <Card className="overflow-hidden">
           <CardHeader className="flex-row items-center justify-between gap-2 space-y-0 border-b border-border py-3.5">
@@ -411,7 +425,7 @@ export default function ProcurementSummaryPage() {
             {lowStockItems.length === 0 ? (
               <p className="px-4 py-8 text-center text-sm text-muted-foreground">
                 {hasMonitoredItems
-                  ? 'Semua barang yang dipantau berada di atas stok minimum.'
+                  ? 'Semua barang yang dipantau berada di atas titik pesan ulang.'
                   : 'Belum ada barang dengan stok minimum yang dipantau.'}
               </p>
             ) : (
@@ -435,7 +449,10 @@ export default function ProcurementSummaryPage() {
                         <strong className="text-foreground">
                           {it.stock} {it.unit}
                         </strong>{' '}
-                        · Min: {it.min_stock} {it.unit}
+                        · Pesan ulang di: {reorderPlans.get(it.id)?.point} {it.unit}
+                      </p>
+                      <p className="text-xs text-muted-foreground">
+                        {describeReorderPlan(reorderPlans.get(it.id)!, it.unit)}
                       </p>
                     </div>
                     <Button

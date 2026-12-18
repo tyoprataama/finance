@@ -12,7 +12,7 @@ import {
 } from 'lucide-react'
 import { toast } from 'sonner'
 import { useFinanceData } from '@/context/FinanceDataContext'
-import { useProcurement } from '@/hooks/useProcurement'
+import { useProcurement, useReorderPlans } from '@/hooks/useProcurement'
 import type {
   PaymentMethod,
   ProcurementStage,
@@ -45,7 +45,6 @@ import {
   getOriginalTotal,
   getPoReceivedQty,
   getProcurementCase,
-  getSuggestedReorderQty,
   hasChosenQuoteChanged,
   isSamePersonName,
   needsAction,
@@ -59,6 +58,7 @@ import {
   type StageActionKind,
   type StageStatus,
 } from '@/utils/procurement'
+import { getSuggestedReorderQty } from '@/utils/stock'
 import {
   buildPriceFields,
   currencyLabel,
@@ -228,8 +228,14 @@ function statusBadgeClass(st: StageStatus): string {
 
 export default function ProcurementPage() {
   const [searchParams, setSearchParams] = useSearchParams()
-  const { activeWorkspace, isBusiness, categories, reloadTransactions } =
-    useFinanceData()
+  const {
+    activeWorkspace,
+    isBusiness,
+    categories,
+    reloadTransactions,
+    receipts,
+    receiptsLoading,
+  } = useFinanceData()
   const {
     vendors,
     items,
@@ -240,6 +246,7 @@ export default function ProcurementPage() {
     grns,
     vendorInvoices,
     vendorPayments,
+    stockMovements,
     execSchemaMissing,
     loading,
     error,
@@ -258,6 +265,14 @@ export default function ProcurementPage() {
     payVendorInvoice,
     voidVendorPayment,
   } = useProcurement(activeWorkspace?.id, isBusiness)
+  const reorderPlans = useReorderPlans({
+    items,
+    receipts,
+    stockMovements,
+    pos,
+    grns,
+    vendorPrices,
+  })
 
   const [tab, setTab] = useState<ProcurementStage>(1)
   const [filter, setFilter] = useState<ProcFilter>('action')
@@ -543,7 +558,7 @@ export default function ProcurementPage() {
     setPrItemId(targetItem?.id ?? '')
     setPrQtyRaw(
       targetId && targetItem
-        ? String(getSuggestedReorderQty(targetItem))
+        ? String(getSuggestedReorderQty(reorderPlans.get(targetItem.id)))
         : '10',
     )
     setPrDate(today)
@@ -557,7 +572,7 @@ export default function ProcurementPage() {
 
   useEffect(() => {
     const prefillId = searchParams.get('buat_pr')
-    if (!prefillId || loading) return
+    if (!prefillId || loading || receiptsLoading) return
     const target = activeItems.find((it) => it.id === prefillId)
     if (!target) return
     setTab(1)
@@ -565,7 +580,7 @@ export default function ProcurementPage() {
     const nextParams = new URLSearchParams(searchParams)
     nextParams.delete('buat_pr')
     setSearchParams(nextParams, { replace: true })
-  }, [searchParams, loading, activeItems])
+  }, [searchParams, loading, receiptsLoading, activeItems])
 
   async function handleCreatePr(e: FormEvent) {
     e.preventDefault()

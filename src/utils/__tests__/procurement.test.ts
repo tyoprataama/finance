@@ -18,10 +18,7 @@ import {
   evaluateVendorInvoiceMatch,
   findDuplicateVendorInvoice,
   formatPoNumber,
-  getLowStockItems,
   getProcurementCase,
-  getSuggestedReorderQty,
-  isItemLowStock,
   isSamePersonName,
   needsAction,
   nextPoNumber,
@@ -37,6 +34,12 @@ import {
   validateVendorInput,
   validateVendorPhone,
 } from '../procurement'
+import {
+  calcReorderPlans,
+  getLowStockItems,
+  getSuggestedReorderQty,
+  isItemLowStock,
+} from '../stock'
 import {
   DEMO_BUSINESS_WS_ID,
   DEMO_PERSONAL_WS_ID,
@@ -1132,6 +1135,18 @@ describe('ringkasan pengadaan Fase 5 & atur pagu (Aturan 6.4)', () => {
   })
 })
 
+const demoPlans = () =>
+  calcReorderPlans({
+    ...getDemoProcurement(DEMO_BUSINESS_WS_ID),
+    receipts: getDemoReceipts(DEMO_BUSINESS_WS_ID),
+    today: todayISO(),
+  })
+const demoIsLow = (itemId: string) =>
+  isItemLowStock(
+    getDemoProcurement(DEMO_BUSINESS_WS_ID).items.find((i) => i.id === itemId)!,
+    demoPlans().get(itemId),
+  )
+
 describe('barang keluar, stok opname, stok minimum, dan pembatalan (Migrasi 07)', () => {
   beforeEach(() => {
     resetDemoStore()
@@ -1144,30 +1159,16 @@ describe('barang keluar, stok opname, stok minimum, dan pembatalan (Migrasi 07)'
       unit: 'sak',
       archived_at: null,
     }
-    expect(isItemLowStock(item)).toBe(true)
-    expect(isItemLowStock({ stock: 0, min_stock: 0, archived_at: null })).toBe(
-      false,
-    )
+    const active = { archived_at: null }
+    expect(isItemLowStock(active, { point: 8, available: 5 })).toBe(true)
+    expect(isItemLowStock(active, { point: 0, available: 0 })).toBe(false)
     expect(
-      isItemLowStock({ stock: 2, min_stock: 5, archived_at: '2026-12-10' }),
+      isItemLowStock({ archived_at: '2026-12-10' }, { point: 5, available: 2 }),
     ).toBe(false)
-    expect(getSuggestedReorderQty(item)).toBe(11)
-    expect(
-      isItemLowStock({
-        stock: item.stock + getSuggestedReorderQty(item),
-        min_stock: item.min_stock,
-        archived_at: null,
-      }),
-    ).toBe(false)
-    expect(getSuggestedReorderQty({ stock: 4, min_stock: 4 })).toBe(4)
-    expect(getSuggestedReorderQty({ stock: 2.5, min_stock: 3.5 })).toBe(5)
-    expect(
-      isItemLowStock({
-        stock: 2.5 + getSuggestedReorderQty({ stock: 2.5, min_stock: 3.5 }),
-        min_stock: 3.5,
-        archived_at: null,
-      }),
-    ).toBe(false)
+    expect(getSuggestedReorderQty({ point: 8, available: 5 })).toBe(11)
+    expect(isItemLowStock(active, { point: 8, available: 5 + 11 })).toBe(false)
+    expect(getSuggestedReorderQty({ point: 4, available: 4 })).toBe(4)
+    expect(getSuggestedReorderQty({ point: 3.5, available: 2.5 })).toBe(5)
 
     expect(
       validateStockOutInput(item, {
@@ -1224,23 +1225,17 @@ describe('barang keluar, stok opname, stok minimum, dan pembatalan (Migrasi 07)'
       `${yyyy}-12-31`,
     ).closing
 
-    // Cek seed awal stok minimum: BRG-02 (9 <= 12), BRG-04 (8 <= 10), BRG-05 (3 <= 5) perlu pesan ulang
+    // Seed: BRG-04 dan BRG-05 perlu pesan ulang; BRG-02 tidak, karena sisa PO 4 sak masih di jalan
     const seedProc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
-    const lowSeedIds = getLowStockItems(seedProc.items).map((i) => i.id)
-    expect(lowSeedIds).toContain('BRG-02')
-    expect(lowSeedIds).toContain('BRG-04')
-    expect(lowSeedIds).toContain('BRG-05')
-    expect(lowSeedIds).not.toContain('BRG-01')
+    expect(getLowStockItems(seedProc.items, demoPlans()).map((i) => i.id).sort()).toEqual([
+      'BRG-04',
+      'BRG-05',
+    ])
+    expect(demoPlans().get('BRG-02')).toMatchObject({ stock: 9, onOrder: 4, available: 13 })
 
     // Atur stok minimum BRG-01 jadi 12; stok 14 -> belum perlu pesan ulang
     demoSetItemMinStock('BRG-01', 12)
-    expect(
-      isItemLowStock(
-        getDemoProcurement(DEMO_BUSINESS_WS_ID).items.find(
-          (i) => i.id === 'BRG-01',
-        )!,
-      ),
-    ).toBe(false)
+    expect(demoIsLow('BRG-01')).toBe(false)
 
     const movBefore = seedProc.stockMovements.length
 
@@ -1271,7 +1266,7 @@ describe('barang keluar, stok opname, stok minimum, dan pembatalan (Migrasi 07)'
     let proc = getDemoProcurement(DEMO_BUSINESS_WS_ID)
     const brg01AfterOut = proc.items.find((i) => i.id === 'BRG-01')!
     expect(brg01AfterOut.stock).toBe(8)
-    expect(isItemLowStock(brg01AfterOut)).toBe(true)
+    expect(demoIsLow('BRG-01')).toBe(true)
 
     // Stok opname negatif, 0, dan positif
     const opn1 = demoCreateStockOpname(DEMO_BUSINESS_WS_ID, {
@@ -1343,13 +1338,7 @@ describe('barang keluar, stok opname, stok minimum, dan pembatalan (Migrasi 07)'
       ref_price: brg01AfterOut.ref_price,
       min_stock: 0,
     })
-    expect(
-      isItemLowStock(
-        getDemoProcurement(DEMO_BUSINESS_WS_ID).items.find(
-          (i) => i.id === 'BRG-01',
-        )!,
-      ),
-    ).toBe(false)
+    expect(demoIsLow('BRG-01')).toBe(false)
 
     // Tidak menyentuh transaksi uang, saldo, ataupun Nota
     const txAfter = getDemoTransactions(DEMO_BUSINESS_WS_ID)
@@ -1514,7 +1503,7 @@ describe('data demo dinamis Kediri: lintas tanggal & konsistensi penuh', () => {
     expect(proc.stockMovements.some((m) => m.movement_type === 'out' && !m.voided_at)).toBe(true)
     expect(proc.stockMovements.some((m) => m.movement_type === 'out' && Boolean(m.voided_at))).toBe(true)
     expect(proc.stockMovements.some((m) => m.movement_type === 'opname')).toBe(true)
-    expect(getLowStockItems(proc.items).length).toBeGreaterThanOrEqual(2)
+    expect(getLowStockItems(proc.items, demoPlans()).length).toBeGreaterThanOrEqual(2)
 
     const metrics = calcProcurementMetrics({
       vendors: proc.vendors,

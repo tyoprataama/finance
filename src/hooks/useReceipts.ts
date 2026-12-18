@@ -2,11 +2,14 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/context/AuthContext'
 import { calculateReceiptTotals } from '@/utils/receipt'
+import type { ReceiptStockItem } from '@/utils/stock'
+import { isMissingSchemaError } from '@/hooks/useProcurement'
 import type { Receipt, ReceiptInput } from '@/types'
 import {
   demoCreateReceipt,
   demoMarkReceiptPaid,
   demoVoidReceipt,
+  getDemoProcurement,
   getDemoReceipts,
   subscribeDemo,
 } from '@/lib/demo'
@@ -19,16 +22,22 @@ export function useReceipts(
   const [receipts, setReceipts] = useState<Receipt[]>([])
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState<string | null>(null)
+  // Barang yang bisa dipilih di baris nota; kosong bila Migrasi 11 belum dijalankan
+  const [stockItems, setStockItems] = useState<ReceiptStockItem[]>([])
+  const [stockNotice, setStockNotice] = useState<string | null>(null)
   const loadedWsRef = useRef<string | null>(null)
 
   const load = useCallback(async () => {
     if (!workspaceId || !enabled) {
       setReceipts([])
+      setStockItems([])
+      setStockNotice(null)
       setLoading(false)
       return
     }
     if (demo) {
       setReceipts(getDemoReceipts(workspaceId))
+      setStockItems(getDemoProcurement(workspaceId).items)
       setError(null)
       loadedWsRef.current = workspaceId
       setLoading(false)
@@ -41,12 +50,35 @@ export function useReceipts(
     setError(null)
     if (loadedWsRef.current !== workspaceId) setLoading(true)
 
-    const { data, error: err } = await supabase
-      .from('finance_receipts')
-      .select('*, items:finance_receipt_items(*)')
-      .eq('workspace_id', workspaceId)
-      .order('date', { ascending: false })
-      .order('created_at', { ascending: false })
+    const [{ data, error: err }, itemRes] = await Promise.all([
+      supabase
+        .from('finance_receipts')
+        .select('*, items:finance_receipt_items(*)')
+        .eq('workspace_id', workspaceId)
+        .order('date', { ascending: false })
+        .order('created_at', { ascending: false }),
+      // avg_cost ikut diminta supaya pilihan Barang baru muncul setelah Migrasi 11:
+      // fungsi nota yang lama tidak memotong stok
+      supabase
+        .from('finance_items')
+        .select('id, name, unit, stock, archived_at, avg_cost')
+        .eq('workspace_id', workspaceId)
+        .order('name', { ascending: true }),
+    ])
+
+    setStockItems(
+      ((itemRes.data ?? []) as ReceiptStockItem[]).map((it) => ({
+        ...it,
+        stock: Number(it.stock),
+      })),
+    )
+    setStockNotice(
+      !itemRes.error
+        ? null
+        : isMissingSchemaError(itemRes.error)
+          ? 'Memilih Barang di Nota (memotong stok) memerlukan Migrasi 11. Nota biasa tetap bisa dibuat.'
+          : `Daftar barang gagal dimuat: ${itemRes.error.message}`,
+    )
 
     if (err) {
       setError(err.message)
@@ -62,6 +94,7 @@ export function useReceipts(
             ...it,
             qty: Number(it.qty),
             unit_price: Number(it.unit_price),
+            unit_cost: it.unit_cost != null ? Number(it.unit_cost) : null,
           })),
       }))
       setReceipts(normalized)
@@ -73,7 +106,10 @@ export function useReceipts(
   useEffect(() => {
     void load()
     if (demo && workspaceId && enabled) {
-      return subscribeDemo(() => setReceipts(getDemoReceipts(workspaceId)))
+      return subscribeDemo(() => {
+        setReceipts(getDemoReceipts(workspaceId))
+        setStockItems(getDemoProcurement(workspaceId).items)
+      })
     }
   }, [load, demo, workspaceId, enabled])
 
@@ -132,6 +168,7 @@ export function useReceipts(
         unit: it.unit ?? null,
         qty: it.qty,
         unit_price: it.unit_price,
+        ...(it.item_id && { item_id: it.item_id }),
       })),
     })
     if (err) return { id: null, error: err.message }
@@ -203,6 +240,8 @@ export function useReceipts(
 
   return {
     receipts,
+    stockItems,
+    stockNotice,
     loading,
     error,
     reload: load,

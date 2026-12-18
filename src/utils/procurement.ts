@@ -1507,36 +1507,6 @@ export function formatStockOutReason(code: StockOutReason): string {
   return STOCK_OUT_REASONS.find((r) => r.value === code)?.label ?? code
 }
 
-export function isItemLowStock(
-  item: Pick<ProcItem, 'stock' | 'min_stock' | 'archived_at'>,
-): boolean {
-  const min = Number(item.min_stock ?? 0)
-  return !item.archived_at && Number.isFinite(min) && min > 0 && Number(item.stock) <= min
-}
-
-export function getLowStockItems(items: ProcItem[]): ProcItem[] {
-  return items
-    .filter(isItemLowStock)
-    .sort((a, b) => {
-      const ratioA = Number(a.stock) / Math.max(0.01, Number(a.min_stock))
-      const ratioB = Number(b.stock) / Math.max(0.01, Number(b.min_stock))
-      if (ratioA !== ratioB) return ratioA - ratioB
-      const deficitA = Number(a.min_stock) - Number(a.stock)
-      const deficitB = Number(b.min_stock) - Number(b.stock)
-      if (deficitB !== deficitA) return deficitB - deficitA
-      return a.name.localeCompare(b.name, 'id')
-    })
-}
-
-export function getSuggestedReorderQty(
-  item: Pick<ProcItem, 'stock' | 'min_stock'>,
-): number {
-  const stock = Number(item.stock) || 0
-  const min = Number(item.min_stock) || 0
-  if (min <= 0) return 1
-  return Math.max(1, Math.ceil(min * 2 - stock))
-}
-
 export function validateStockOutInput(
   item: Pick<ProcItem, 'stock' | 'unit' | 'archived_at'> | null,
   input: Pick<StockOutInput, 'date' | 'qty' | 'reason_code'>,

@@ -106,6 +106,11 @@ export interface ReceiptItem {
   unit: string | null
   qty: number
   unit_price: number
+  /** Barang yang dipilih; kosong = diketik bebas, tidak memotong stok (Migrasi 11). */
+  item_id?: string | null
+  /** Harga rata-rata saat terjual, tidak berubah lagi. */
+  unit_cost?: number | null
+  cost_is_estimate?: boolean
 }
 
 export interface ReceiptItemInput {
@@ -113,6 +118,7 @@ export interface ReceiptItemInput {
   unit?: string | null
   qty: number
   unit_price: number
+  item_id?: string | null
 }
 
 export interface Receipt {
@@ -240,6 +246,9 @@ export interface ProcItem {
   ref_price: number
   stock: number
   min_stock: number
+  /** Harga rata-rata bergerak, 4 desimal (Migrasi 11). */
+  avg_cost?: number | null
+  avg_cost_is_estimate?: boolean
   archived_at: string | null
   created_at: string
   updated_at: string
@@ -305,6 +314,9 @@ export interface StockLedgerEntry {
   ref_type: string
   ref_code: string
   note: string | null
+  /** Harga beli per satuan; hanya pada barang masuk yang harganya diketahui (Migrasi 11). */
+  unit_cost?: number | null
+  cost_is_estimate?: boolean
   created_at: string
 }
 

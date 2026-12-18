@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import { supabase } from '@/lib/supabase'
 import { useAuth } from '@/context/AuthContext'
 import type {
@@ -30,6 +30,8 @@ import type {
   VendorPrice,
   VendorPriceInput,
 } from '@/types'
+import { todayISO } from '@/utils/format'
+import { calcReorderPlans, type ReorderInput } from '@/utils/stock'
 import {
   demoArchiveItem,
   demoArchiveVendor,
@@ -78,7 +80,7 @@ function fxFields(row: FxFields): Required<FxFields> {
   }
 }
 
-function isMissingSchemaError(
+export function isMissingSchemaError(
   err: { code?: string; message?: string } | null,
 ): boolean {
   if (!err) return false
@@ -109,6 +111,24 @@ function mapProcurementError(
       : 'Tabel Pengadaan belum tersedia. Jalankan Migrasi 04 di SQL Editor Supabase terlebih dahulu.'
   }
   return err.message || 'Terjadi kesalahan.'
+}
+
+/** Titik pesan ulang semua barang; satu sumber untuk Barang, Permintaan, dan Ringkasan. */
+export function useReorderPlans(data: Omit<ReorderInput, 'today'>) {
+  const { items, receipts, stockMovements, pos, grns, vendorPrices } = data
+  return useMemo(
+    () =>
+      calcReorderPlans({
+        items,
+        receipts,
+        stockMovements,
+        pos,
+        grns,
+        vendorPrices,
+        today: todayISO(),
+      }),
+    [items, receipts, stockMovements, pos, grns, vendorPrices],
+  )
 }
 
 export function useProcurement(
@@ -379,6 +399,7 @@ export function useProcurement(
         ref_price: Number(it.ref_price),
         stock: Number(it.stock),
         min_stock: Number(it.min_stock ?? 0),
+        avg_cost: numOrNull(it.avg_cost),
       })),
     )
     setVendorPrices(

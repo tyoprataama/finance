@@ -18,6 +18,7 @@ import {
   nextDemoReceiptNumber,
   parseQtyInput,
 } from '@/utils/receipt'
+import { checkReceiptStock } from '@/utils/stock'
 import type {
   DocType,
   PaymentMethod,
@@ -62,7 +63,11 @@ import {
 
 type DocFilter = 'all' | DocType
 
+/** Nilai pilihan untuk baris yang diketik bebas (Select tidak menerima nilai kosong). */
+const FREE_TEXT = 'free'
+
 interface DraftReceiptItem {
+  itemId: string | null
   name: string
   unit: string
   qtyRaw: string
@@ -71,6 +76,7 @@ interface DraftReceiptItem {
 
 function defaultDraftItem(doc: DocType): DraftReceiptItem {
   return {
+    itemId: null,
     name: '',
     unit: doc === 'invoice' ? 'unit' : 'pcs',
     qtyRaw: '1',
@@ -82,6 +88,8 @@ export default function ReceiptsPage() {
   const {
     activeWorkspace,
     receipts,
+    receiptStockItems,
+    receiptStockNotice,
     receiptsLoading,
     receiptsError,
     reloadReceipts,
@@ -179,12 +187,21 @@ export default function ReceiptsPage() {
         return {
           name: it.name,
           unit: it.unit,
+          item_id: it.itemId,
           qty: q.valid ? q.value : 0,
           unit_price: p.valid ? p.value : 0,
         }
       }),
     [items],
   )
+
+  const stockChoices = useMemo(
+    () => receiptStockItems.filter((i) => !i.archived_at),
+    [receiptStockItems],
+  )
+  // Stok sudah terpotong begitu tersimpan; jangan dibandingkan lagi dengan baris form ini
+  const liveStockErr =
+    createOpen && !saving ? checkReceiptStock(liveItems, receiptStockItems) : null
 
   const liveTaxRate = docType === 'invoice' && isPkp ? Number(taxRate) || 0 : 0
   const liveTotals = useMemo(
@@ -219,6 +236,7 @@ export default function ReceiptsPage() {
     setFormErr(null)
     setMobPreviewOpen(false)
     setCreateOpen(true)
+    void reloadReceipts() // stok di pilihan Barang bisa berubah dari halaman lain
   }
 
   function updateItem(idx: number, patch: Partial<DraftReceiptItem>) {
@@ -226,6 +244,16 @@ export default function ReceiptsPage() {
       prev.map((it, i) => (i === idx ? { ...it, ...patch } : it)),
     )
     if (formErr) setFormErr(null)
+  }
+
+  function pickStockItem(idx: number, value: string) {
+    const picked = stockChoices.find((i) => i.id === value)
+    updateItem(
+      idx,
+      picked
+        ? { itemId: picked.id, name: picked.name, unit: picked.unit }
+        : { itemId: null },
+    )
   }
 
   function addItemRow() {
@@ -280,7 +308,13 @@ export default function ReceiptsPage() {
         unit: it.unit.trim() || (docType === 'invoice' ? 'unit' : 'pcs'),
         qty: parsedQty.value,
         unit_price: parsedPrice.value,
+        item_id: it.itemId,
       })
+    }
+    const stockErr = checkReceiptStock(cleanItems, receiptStockItems)
+    if (stockErr) {
+      setFormErr(stockErr)
+      return
     }
 
     const appliedTaxRate =
@@ -376,11 +410,14 @@ export default function ReceiptsPage() {
     }
     const num = voidTarget.number
     const hadTx = Boolean(voidTarget.transaction_id)
+    const stockBack = voidTarget.items.some((it) => it.item_id)
+      ? ' Stok barangnya sudah kembali.'
+      : ''
     setVoidTarget(null)
     toast.success(
       hadTx
-        ? `${num} dibatalkan beserta transaksi pemasukannya.`
-        : `${num} dibatalkan.`,
+        ? `${num} dibatalkan beserta transaksi pemasukannya.${stockBack}`
+        : `${num} dibatalkan.${stockBack}`,
     )
   }
 
@@ -738,6 +775,26 @@ export default function ReceiptsPage() {
                         key={idx}
                         className="space-y-2 rounded-lg border border-border p-2.5"
                       >
+                        {stockChoices.length > 0 && (
+                          <Select
+                            value={it.itemId ?? FREE_TEXT}
+                            onValueChange={(v) => pickStockItem(idx, v)}
+                          >
+                            <SelectTrigger aria-label={`Barang untuk item ${idx + 1}`}>
+                              <SelectValue />
+                            </SelectTrigger>
+                            <SelectContent>
+                              <SelectItem value={FREE_TEXT}>
+                                Ketik bebas (jasa, tidak memotong stok)
+                              </SelectItem>
+                              {stockChoices.map((s) => (
+                                <SelectItem key={s.id} value={s.id}>
+                                  {s.name} (stok: {s.stock} {s.unit})
+                                </SelectItem>
+                              ))}
+                            </SelectContent>
+                          </Select>
+                        )}
                         <div className="flex items-center gap-2">
                           <Input
                             value={it.name}
@@ -788,6 +845,7 @@ export default function ReceiptsPage() {
                             <Input
                               id={`rec-item-unit-${idx}`}
                               value={it.unit}
+                              disabled={Boolean(it.itemId)}
                               onChange={(e) =>
                                 updateItem(idx, { unit: e.target.value })
                               }
@@ -826,6 +884,14 @@ export default function ReceiptsPage() {
                     )
                   })}
                 </div>
+                {liveStockErr && (
+                  <p className="text-xs font-medium text-expense-foreground">
+                    {liveStockErr}
+                  </p>
+                )}
+                {receiptStockNotice && (
+                  <p className="text-xs text-muted-foreground">{receiptStockNotice}</p>
+                )}
               </div>
 
               <div className="grid grid-cols-1 gap-3 sm:grid-cols-2">
@@ -1083,6 +1149,8 @@ export default function ReceiptsPage() {
               {voidTarget?.transaction_id
                 ? 'Nota ini sudah lunas. Membatalkan nota juga otomatis membatalkan transaksi pemasukan pasangannya.'
                 : 'Nota akan ditandai dibatalkan dan riwayatnya tetap tersimpan.'}
+              {voidTarget?.items.some((it) => it.item_id) &&
+                ' Barangnya kembali ke stok.'}
             </DialogDescription>
           </DialogHeader>
           <form onSubmit={handleConfirmVoid} className="space-y-3">

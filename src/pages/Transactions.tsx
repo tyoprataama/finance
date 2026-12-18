@@ -477,6 +477,9 @@ export default function TransactionsPage() {
     if (!editing) return
     const hadLinked = linkedReceiptNumber
     const hadPo = linkedPoNumber
+    const cutStock = receipts.some(
+      (r) => r.transaction_id === editing.id && r.items.some((it) => it.item_id),
+    )
     const err = await voidTransaction(editing.id, reason)
     if (err) {
       toast.error(err)
@@ -485,7 +488,7 @@ export default function TransactionsPage() {
     closeModal()
     toast.success(
       hadLinked
-        ? `Transaksi dibatalkan; nota ${hadLinked} kembali Belum lunas.`
+        ? `Transaksi dibatalkan; nota ${hadLinked} kembali Belum lunas.${cutStock ? ' Stok belum kembali; batalkan Notanya bila barang dikembalikan.' : ''}`
         : hadPo
           ? `Transaksi dibatalkan; ${hadPo} kembali siap dibayar.`
           : 'Transaksi dibatalkan.',
